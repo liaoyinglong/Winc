@@ -63,9 +63,8 @@ state. SSH remote folders are intentionally not routed to the local daemon.
 
 ## Remaining differences from VS Code
 
-This is a native port, not a copy of the VS Code webview. The Winc selection-based
-review action is an alternative to VS Code's editor gutter comment controller;
-there is no identical inline comment gutter UI. File references are native local
+This is a native port, not a copy of the VS Code webview. The Review Center
+uses Winc's own editor and Diff gutters, not VS Code's comment controller. File references are native local
 paths/file picker instead of the VS Code-specific @ autocomplete overlay. Only
 project dispatch approvals for the current workspace are shown; the daemon
 currently resolves generic ACP `session/request_permission` internally, so
@@ -77,7 +76,7 @@ minimum widths.
 
 ## Conversation-first layout
 
-The header is a single compact row: current session, new chat, history, actions,
+The header is a single compact row: current session, new chat, Review Center, actions,
 and Winc's native **Chat** launcher. When it opens, the toolbar shares the
 host's title row, giving the transcript back a row of vertical space. The
 renderer measures the actual native launcher and window controls; if the row
@@ -136,3 +135,39 @@ allows. It has no effect on editor-tab pages, non-button rows or panels without
 a native launcher. The rest of the page keeps its normal content width.
 
 - [Previous two-row header vs shared native title row](../../docs/dune-chat/header-comparison.png)
+
+## Review Center
+
+Open the checklist icon in the Chat header to enter Review Center. Hover a
+line number in a local editor or a native Diff tab and click the accent **+**.
+The side panel opens a multiline comment draft with the captured code. Save
+it, then add more comments from any project file. Saved rows retain an accent
+mark at the captured revision; the normal gutter is unchanged outside Review
+Center. For a multi-line editor selection, use **+ Selection**.
+
+Each comment is grouped by file, with before/after labels for Diff lines.
+Click its line to reveal the original tab and revision, edit or remove the
+comment, then send the whole review to the current Agent (or queue it if the
+Agent is busy). A review can be sent without typing an additional prompt. The Review Center has its own fixed send footer; return to Chat to add optional instructions or attachments.
+A failed send retains the comments; successful submission clears them.
+The captured source is intentionally immutable. If an editor or comparison
+has changed or closed, the old location is not silently applied to a new
+revision; the review retains the original snippet and position. Comments are
+local draft state until submission; switching the project or closing the
+Chat page discards the draft. The existing Dune prompt protocol is unchanged.
+
+This supports standalone native text Diff tabs (including Agent tool diffs),
+not image diffs, remote projects or the combined multi-file Git view.
+
+### Native host protocol
+
+The page opts in with `winc/render.reviewLines: true` and bounded
+`reviewMarks` anchors. The host draws only visible eligible rows, and emits
+`winc/reviewLine` only on an explicit click. Each event includes the destination
+page/tab, source document/revision, side (`editor`, `before`, `after`),
+side revision, one-based line, local path when available, and a bounded code
+snapshot. Agent-created textual comparisons retain their originating project
+path in the adapter; the host never interprets an arbitrary diff title as a
+file path. `winc/revealReviewLine` requires a recent user action, a matching
+visible review page/anchor and the original document revision. No changes to
+the daemon, ACP transport, or editor document content are necessary.

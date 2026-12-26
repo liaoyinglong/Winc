@@ -28,14 +28,14 @@
         },
         {
           "type": "button",
-          "id": "history",
-          "text": "Session history",
+          "id": "review-center",
+          "text": "Review Center · 0 pending",
           "primary": false,
-          "disabled": true,
-          "icon": "winc:history",
+          "disabled": false,
+          "icon": "winc:checklist",
           "compact": true,
           "quiet": true,
-          "tooltip": "Session history"
+          "tooltip": "Review Center · 0 pending"
         },
         {
           "type": "button",

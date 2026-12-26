@@ -3,10 +3,10 @@
 // it does not spawn an agent or duplicate the ACP/Pi implementation.
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, resolve, isAbsolute } from 'node:path';
+import { join, resolve, isAbsolute, relative } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { stableId, pretty, toolUpdate, compactUsage, reviewFromEditor, reviewText, skillContext } from './format.mjs';
+import { stableId, pretty, toolUpdate, compactUsage, reviewFromEditor, reviewFromLine, reviewLocation, reviewText, projectPath, MAX_REVIEWS, skillContext } from './format.mjs';
 import { validatedImage, inspectAttachment, appendReference, formatPath, removeReference, attachImage, makePrompt, imageBlocks, fromStoredImage, assetKey } from './attachments.mjs';
 
 const AGENTS = ['agy', 'pi'];
@@ -124,7 +124,7 @@ const cap = (s, n = 24_000) => String(s ?? '').slice(-n);
 const excerpt = (s, n = 24_000) => { const text = String(s ?? ''); return text.length > n ? text.slice(0, n) + '\n… (preview truncated)' : text; };
 
 export class Chat {
-  constructor(sendPage, makeClient = options => new DaemonClient(options), hostRequest = async () => { throw Error('Winc request unavailable.'); }, page = PAGE, openEditor = null) {
+  constructor(sendPage, makeClient = options => new DaemonClient(options), hostRequest = async () => { throw Error('Winc request unavailable.'); }, page = PAGE, openEditor = null, reviewDiffs = new Map()) {
     this.sendPage = sendPage;
     this.makeClient = makeClient;
     this.hostRequest = hostRequest;
@@ -147,6 +147,9 @@ export class Chat {
     this.keepaliveStatus = null;
     this.slashCommands = [];
     this.reviewComments = [];
+    this.reviewOpen = false;
+    this.reviewDraft = null;
+    this.reviewDiffs = reviewDiffs;
     this.historyRefs = [];
     this.queue = [];
     this.queuePaused = false;
@@ -194,6 +197,7 @@ export class Chat {
     const path = typeof place?.path === 'string' && isAbsolute(place.path) && !place.remote ? place.path : null;
     if (path === this.cwd) return;
     this.resetConnection();
+    if (this.cwd !== null) this.reviewDiffs.clear();
     this.cwd = path;
     this.sessionId = null;
     this.sessions = [];
@@ -203,7 +207,7 @@ export class Chat {
     this.expandedImages.clear();
     this.expanded.clear();
     this.sessionConfig = this.usage = this.quota = this.keepaliveStatus = null; this.approvals = []; this.approvalLoaded = false;
-    this.slashCommands = []; this.reviewComments = []; this.historyRefs = []; this.queue = []; this.queuePaused = false; this.approvals = []; this.approvalLoaded = false; this.slashQuery = '';
+    this.slashCommands = []; this.reviewComments = []; this.reviewDraft = null; this.reviewOpen = false; this.historyRefs = []; this.queue = []; this.queuePaused = false; this.approvals = []; this.approvalLoaded = false; this.slashQuery = '';
     this.attaching = 0;
     this.attachmentQueue = Promise.resolve();
     ++this.scope;
@@ -389,7 +393,8 @@ export class Chat {
   async send(value = this.draft) {
     if (this.loading || this.sending || this.status !== 'connected') return;
     if (this.busy) { this.queuePrompt(value); return; }
-    if (!String(value).trim() && !this.attaching) return;
+    if (this.reviewDraft) { this.error = 'Save or cancel the review comment before sending.'; this.render(); return; }
+    if (!String(value).trim() && !this.attaching && !this.reviewComments.length) return;
     // Disable the composer for this submission while already-requested file
     // reads settle, so a dropped image can never accidentally be omitted.
     if (value !== this.draft) this.draft = String(value);
@@ -399,7 +404,7 @@ export class Chat {
     try {
       await this.attachmentQueue;
       if (generation !== this.epoch) return;
-      const prompt = this.draft.trim();
+      const prompt = this.draft.trim() || (this.reviewComments.length ? 'Please address these review comments.' : '');
       if (!prompt) { this.busy = false; this.sending = false; this.render(); return; }
       const attached = imageBlocks(prompt, this.images);
       const prepared = this.preparePrompt(prompt, attached);
@@ -414,7 +419,7 @@ export class Chat {
       // The daemon broadcasts userTurnAppended before acknowledging the send.
       // Clear only this submission, not a draft typed while the request was pending.
       if (this.draft.trim() === prompt) { this.draft = ''; this.images = []; this.expandedImages.clear(); ++this.inputVersion; }
-      this.reviewComments = []; this.historyRefs = [];
+      this.reviewComments = []; this.reviewOpen = false; this.historyRefs = [];
     } catch (err) {
       if (generation !== this.epoch) return;
       this.error = cap(err.message, 500); this.busy = false;
@@ -653,16 +658,60 @@ export class Chat {
       if (generation !== this.epoch) return;
       const result = await this.hostRequest('winc/showInput', { title: 'Review comment for selected code', placeholder: 'Describe the change you want' });
       if (generation !== this.epoch || !result?.value?.trim()) return;
-      this.reviewComments.push(reviewFromEditor(editor, result.value));
+      const item = reviewFromEditor(editor, result.value);
+      item.path = projectPath(this.cwd, item.path);
+      if (this.reviewComments.length >= MAX_REVIEWS) throw Error('Send or remove existing review comments first.');
+      this.reviewComments.push({ ...item, id: randomUUID() });
+      this.reviewOpen = true;
       this.render();
     } catch (err) { if (generation === this.epoch) { this.error = cap(err.message, 500); this.render(); } }
   }
+  openReview() {
+    this.reviewOpen = !this.reviewOpen;
+    this.expanded.delete('approvals');
+    this.render();
+  }
+  lineReview(event) {
+    if (this.page !== PAGE || !this.reviewOpen || this.sending || this.loading) return;
+    try {
+      const item = reviewFromLine(this.cwd, event, this.reviewDiffs);
+      if (this.reviewDraft) { this.error = 'Save or cancel the current comment first.'; this.render(); return; }
+      if (this.reviewComments.length >= MAX_REVIEWS) throw Error('Send or remove existing review comments first.');
+      this.reviewDraft = { ...item, id: randomUUID(), editing: false };
+      this.error = '';
+    } catch (err) { this.error = cap(err.message, 500); }
+    this.render();
+    if (this.reviewDraft) void this.hostRequest('winc/focus', { page: this.page, tab: this.tab, id: `review-draft:${this.reviewDraft.id}`, at: 'end' }).catch(() => {});
+  }
+  editReview(item) {
+    if (this.sending || this.reviewDraft) return;
+    this.reviewDraft = { ...item, editing: true };
+    this.render();
+    void this.hostRequest('winc/focus', { page: this.page, tab: this.tab, id: `review-draft:${item.id}`, at: 'end' }).catch(() => {});
+  }
+  saveReview() {
+    const item = this.reviewDraft;
+    if (!item || this.sending) return;
+    if (!item.comment.trim()) { this.error = 'Enter a comment before saving.'; this.render(); return; }
+    const saved = { ...item, comment: cap(item.comment.trim(), 2000) };
+    delete saved.editing;
+    if (item.editing) this.reviewComments = this.reviewComments.map(x => x.id === item.id ? saved : x);
+    else if (this.reviewComments.length < MAX_REVIEWS) this.reviewComments.push(saved);
+    this.reviewDraft = null; this.error = ''; this.render();
+  }
+  async jumpReview(item) {
+    try {
+      if (item.anchor) await this.hostRequest('winc/revealReviewLine', item.anchor);
+      else this.sendPage('winc/openFile', { path: item.path, line: item.startLine, column: 1, view: 'text' });
+    } catch { this.error = 'The original source changed or closed. The captured review snapshot is preserved.'; this.render(); }
+  }
   queuePrompt(value = this.draft) {
     if (!this.sessionId || this.attaching || this.sending || this.status !== 'connected') return;
-    const text = String(value).trim();
+    if (this.reviewDraft) { this.error = 'Save or cancel the review comment before sending.'; this.render(); return; }
+    const text = String(value).trim() || (this.reviewComments.length ? 'Please address these review comments.' : '');
     if (!text || this.queue.length >= 10) return;
     this.queue.push({ id: randomUUID(), sessionId: this.sessionId, agent: this.agent, workspace: this.cwd, payload: this.preparePrompt(text, imageBlocks(text, this.images)) });
-    this.draft = ''; this.images = []; this.reviewComments = []; this.historyRefs = []; ++this.inputVersion;
+    this.draft = ''; this.images = []; this.reviewComments = []; this.reviewOpen = false; this.historyRefs = []; ++this.inputVersion;
     this.render();
   }
   async sendQueued() {
@@ -690,7 +739,14 @@ export class Chat {
   action(id, fn) { this.actions.set(id, fn); return id; }
   toggle(id) { if (this.expanded.has(id)) this.expanded.delete(id); else this.expanded.add(id); this.render(); }
   async showDiff(tool) {
-    try { await this.hostRequest('winc/showDiff', { title: tool.diff?.path || tool.title || 'Agent change', left: { title: 'Before', text: tool.diff?.oldText ?? '' }, right: { title: 'After', text: tool.diff?.newText ?? '' } }); }
+    try {
+      const generation = this.epoch;
+      const result = await this.hostRequest('winc/showDiff', { title: tool.diff?.path || tool.title || 'Agent change', left: { title: 'Before', text: tool.diff?.oldText ?? '' }, right: { title: 'After', text: tool.diff?.newText ?? '' } });
+      if (generation === this.epoch && Number.isSafeInteger(result?.tab) && tool.diff?.path) {
+        this.reviewDiffs.set(result.tab, { path: tool.diff.path });
+        if (this.reviewDiffs.size > 100) this.reviewDiffs.delete(this.reviewDiffs.keys().next().value);
+      }
+    }
     catch (err) { this.error = cap(err.message, 500); this.render(); }
   }
   visibleSessions() {
@@ -795,11 +851,40 @@ export class Chat {
     nodes.push(row([
       picker('session-menu', '▾ ' + short(title, 240), title + ' · Switch session', locked),
       icon('new', 'add', 'New chat', false, locked),
-      icon('history', 'history', 'Session history', false, locked),
+      icon('review-center', 'checklist', `Review Center · ${this.reviewComments.length} pending`, false, this.sending),
       icon('more', 'settings', 'Chat actions' + (usageText ? ' · ' + usageText : '')),
     ]));
     const transcript = [];
-    if (this.approvalLoaded && this.expanded.has('approvals')) {
+    if (this.reviewOpen) {
+      const label = item => reviewLocation({ ...item, path: relative(this.cwd, item.path) });
+      const snippet = item => ({ type: 'code', language: 'text', text: excerpt(item.codeSnippet, 500) || '(empty line)' });
+      const lineLabel = item => `Line ${item.startLine}${item.endLine !== item.startLine ? '–' + item.endLine : ''}${item.anchor?.side === 'before' ? ' · Before' : item.anchor?.side === 'after' ? ' · After' : ''}`;
+      const draft = this.reviewDraft;
+      transcript.push(row([picker('review-back', '‹ Chat', 'Back to conversation'), button('review-add-selection', '+ Selection', false, this.sending || Boolean(draft))]));
+      transcript.push({ type: 'heading', text: 'Review Center' }, txt(`${this.reviewComments.length} pending · ${this.page === PAGE ? 'Hover a line number and click + to comment.' : 'Use + Selection to add a comment.'}`, true));
+      if (draft) transcript.push({ type: 'box', style: 'card', gap: 6, children: [
+        txt(label(draft)), snippet(draft),
+        { type: 'input', id: `review-draft:${draft.id}`, multiline: true, placeholder: 'What should change?', value: draft.comment, disabled: this.sending },
+        row([button('review-save', 'Save comment', true, this.sending), button('review-cancel', 'Cancel')]),
+      ] });
+      let previousPath = null;
+      for (const item of [...this.reviewComments].sort((a, b) => a.path.localeCompare(b.path) || a.startLine - b.startLine)) {
+        if (previousPath !== item.path) { transcript.push(txt(relative(this.cwd, item.path), true)); previousPath = item.path; }
+        transcript.push({ type: 'box', style: 'card', gap: 6, children: [
+          row([picker(`review-jump:${item.id}`, lineLabel(item), label(item) + ' · Reveal original line'), icon(`review-edit:${item.id}`, 'format', 'Edit comment', false, Boolean(draft) || this.sending), icon(`review-remove:${item.id}`, 'delete', 'Remove comment', false, this.sending)]),
+          snippet(item), txt(item.comment),
+        ] });
+        this.action(`review-jump:${item.id}`, () => void this.jumpReview(item));
+        this.action(`review-edit:${item.id}`, () => this.editReview(item));
+        this.action(`review-remove:${item.id}`, () => {
+          if (this.sending) return;
+          this.reviewComments = this.reviewComments.filter(x => x.id !== item.id);
+          if (this.reviewDraft?.id === item.id) this.reviewDraft = null;
+          this.render();
+        });
+      }
+      if (!draft && !this.reviewComments.length) transcript.push(txt('No pending comments. Add one in an editor or Diff.'));
+    } else if (this.approvalLoaded && this.expanded.has('approvals')) {
       transcript.push(row([bind('hide-approvals', '‹ Back to chat', () => this.toggle('approvals')), button('approvals', 'Refresh')]));
       if (!this.approvals.length) transcript.push(txt('No dispatch approvals for this workspace.', true));
       for (const item of this.approvals.slice(0, 30)) {
@@ -875,16 +960,23 @@ export class Chat {
       }
       if (this.busy) transcript.push(txt('Working…', true));
     }
-    nodes.push({ type: 'box', id: 'transcript', grow: true, anchor: 'end', gap: 16, drop: true, ...(!this.turns.length && !this.busy && !this.expanded.has('approvals') ? { align: 'center' } : {}), children: transcript });
+    nodes.push({ type: 'box', id: this.reviewOpen ? 'review-content' : 'transcript', grow: true, anchor: this.reviewOpen ? 'start' : 'end', gap: 16, drop: !this.reviewOpen, ...(!this.reviewOpen && !this.turns.length && !this.busy && !this.expanded.has('approvals') ? { align: 'center' } : {}), children: transcript });
     if (this.error) nodes.push({ type: 'box', maxHeight: 60, children: [txt(this.error)] });
     if (this.queue.length) nodes.push(row([
       button('queue-menu', `${this.queue.length} queued${this.queuePaused ? ' · paused' : ''} ▾`, false, this.sending),
       ...(this.queuePaused && !this.busy ? [button('send-queued', 'Resume')] : []),
     ]));
+    if (this.reviewOpen) {
+      const count = this.reviewComments.length;
+      nodes.push({ type: 'box', style: 'card', gap: 6, children: [
+        txt(this.reviewDraft ? 'Save or cancel the open comment.' : this.draft.trim() ? 'Includes your current Chat draft and attachments.' : 'Add instructions or attachments in Chat.', true),
+        row([{ ...button('review-send', this.busy ? `Queue review (${count})` : `Send review (${count})`, true, !count || this.loading || this.sending || Boolean(this.reviewDraft)), fill: true }]),
+      ] });
+      return nodes;
+    }
     const context = [];
-    for (const review of this.reviewComments) context.push(row([
-      txt(short(`Review ${review.path.split(/[\\/]/).at(-1)}:${review.startLine}`, 38), true),
-      bind(`remove-review:${review.id}`, '×', () => { this.reviewComments = this.reviewComments.filter(x => x.id !== review.id); this.render(); }),
+    if ((this.reviewComments.length || this.reviewDraft) && !this.reviewOpen) context.push(row([
+      picker('review-center-summary', this.reviewDraft ? 'Unsaved review draft · Open' : `${this.reviewComments.length} review comments`, 'Open Review Center'),
     ]));
     for (const ref of this.historyRefs) context.push(row([
       txt(short('Ref: ' + ref.title, 38), true),
@@ -917,7 +1009,7 @@ export class Chat {
     for (const [key, image] of this.nextAssets) {
       if (!this.assets.has(key)) this.sendPage('winc/putImage', { key, mime: image.mimeType, data: image.data });
     }
-    this.emit('winc/render', { nodes, width: 'normal', inlineHeader: this.page === PAGE });
+    this.emit('winc/render', { nodes, width: 'normal', inlineHeader: this.page === PAGE, reviewLines: this.reviewOpen && this.status === 'connected' && !this.loading && !this.sending, reviewMarks: this.reviewComments.map(x => x.anchor).filter(Boolean) });
     for (const key of this.assets) if (!this.nextAssets.has(key)) this.sendPage('winc/putImage', { key, data: null });
     this.assets = new Set(this.nextAssets.keys());
   }
@@ -938,6 +1030,10 @@ export class Chat {
       this.tab = null; this.resetConnection(); return;
     }
     if (params.page !== this.page || params.tab !== this.tab || this.tab === null) return;
+    if (method === 'winc/reviewLine') { this.lineReview(params); return; }
+    if (method === 'winc/input' && this.reviewDraft && params.id === `review-draft:${this.reviewDraft.id}`) {
+      this.reviewDraft.comment = cap(params.value, 2000); return;
+    }
     if ((method === 'winc/input' || method === 'winc/submit') && params.id === `prompt-${this.inputVersion}`) {
       this.draft = String(params.value ?? '');
       const count = this.images.length;
@@ -952,7 +1048,7 @@ export class Chat {
       try { this.addImage(validatedImage(params.data, params.mime)); }
       catch (err) { this.error = cap(err.message, 500); this.render(); }
     }
-    if (method === 'winc/drop' && [`prompt-${this.inputVersion}`, 'attachment-drop', 'transcript'].includes(params.id) && !this.sending) void this.enqueuePaths(params.paths);
+    if (method === 'winc/drop' && [`prompt-${this.inputVersion}`, 'attachment-drop', 'transcript', 'review-content'].includes(params.id) && !this.sending) void this.enqueuePaths(params.paths);
     if (method === 'winc/change' && !this.loading && !this.busy && !this.sending) {
       const index = Array.isArray(params.value) ? params.value[0] : params.value;
       if (params.id === 'agent' && AGENTS[index] && AGENTS[index] !== this.agent) void this.connect(AGENTS[index], null);
@@ -970,7 +1066,12 @@ export class Chat {
     if (method === 'winc/click') {
       const action = this.actions.get(params.id);
       if (action) { action(); return; }
-      if (params.id === 'session-menu') void this.pickSession();
+      if (['review-center', 'review-center-summary', 'review-back'].includes(params.id)) this.openReview();
+      else if (params.id === 'review-add-selection') void this.addReview();
+      else if (params.id === 'review-save') this.saveReview();
+      else if (params.id === 'review-cancel') { this.reviewDraft = null; this.render(); }
+      else if (params.id === 'review-send') void this.send();
+      else if (params.id === 'session-menu') void this.pickSession();
       else if (params.id === 'model-menu') void this.pickModel();
       else if (params.id === 'more') void this.pickMore();
       else if (params.id === 'queue-menu') void this.pickQueue();
@@ -1035,6 +1136,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     write({ id, method, params });
   });
   const chats = new Map();
+  const reviewDiffs = new Map();
   let workspace = null;
   let pendingEditor = null;
   const send = (method, params) => write({ method, params });
@@ -1057,6 +1159,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       return;
     }
     if (method === 'winc/initialize' || method === 'winc/workspaceChanged') {
+      if (method === 'winc/workspaceChanged' && workspace?.path !== params.path) reviewDiffs.clear();
       workspace = method === 'winc/initialize' ? params.workspace : params;
       pendingEditor = null;
       for (const chat of chats.values()) chat.workspace(workspace);
@@ -1064,7 +1167,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     if (method === 'winc/pageOpened' && [PAGE, 'chat-tab'].includes(params.page)) {
       if (!chats.has(params.tab)) {
-        const chat = new Chat(send, undefined, hostRequest, params.page, openEditor);
+        const chat = new Chat(send, undefined, hostRequest, params.page, openEditor, reviewDiffs);
         chat.workspace(workspace);
         if (params.page === 'chat-tab' && pendingEditor) {
           chat.agent = pendingEditor.agent; chat.sessionId = pendingEditor.sessionId; pendingEditor = null;
@@ -1078,6 +1181,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       for (const chat of chats.values()) chat.handle(method, params);
       process.exit(0);
     }
+    if (method === 'winc/diffClosed') { reviewDiffs.delete(params.tab); return; }
     const chat = chats.get(params.tab);
     if (chat) {
       chat.handle(method, params);

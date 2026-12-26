@@ -129,6 +129,7 @@ pub struct Hits {
     pub(crate) project: Rect,
     /// 差异标签中的可点击区域（标题栏按钮、折叠的行），绘制时更新。
     pub(crate) diff: Vec<(Rect, DiffTarget)>,
+    pub(crate) review: Vec<(Rect, crate::app::plugins::code::review::ReviewLine)>,
     /// 状态栏右侧各可点击项的区域。
     pub(crate) status: Vec<(Rect, StatusItem)>,
     /// 状态栏上内置按钮的区域。
@@ -293,6 +294,7 @@ impl Hits {
             conflict_card,
             project,
             diff,
+            review,
             status,
             status_buttons,
             plugin_status,
@@ -387,6 +389,7 @@ impl Hits {
         *conflict_card = None;
         *project = Rect::default();
         diff.clear();
+        review.clear();
         status.clear();
         status_buttons.clear();
         plugin_status.clear();

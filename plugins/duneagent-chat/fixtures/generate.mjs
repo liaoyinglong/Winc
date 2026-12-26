@@ -34,7 +34,7 @@ const fixture = async (name, configure) => {
   chat.sendPage = (method, data) => { if (method === 'winc/render') page = data; };
   chat.render();
   const assets = Array.from(chat.nextAssets, ([key, image]) => ({ key, mime: image.mimeType, data: image.data }));
-  await writeFile(new URL(name + '.json', import.meta.url), JSON.stringify({ nodes: page.nodes, width: page.width, inlineHeader: page.inlineHeader, assets }, null, 2) + '\n');
+  await writeFile(new URL(name + '.json', import.meta.url), JSON.stringify({ nodes: page.nodes, width: page.width, inlineHeader: page.inlineHeader, ...(page.reviewLines ? { reviewLines: true, reviewMarks: page.reviewMarks } : {}), assets }, null, 2) + '\n');
 };
 const withAttachment = chat => {
   chat.draft = 'Use this reference: /sample-project/short.rs';
@@ -68,4 +68,16 @@ await fixture('mixed-streaming', chat => {
   ];
   chat.busy = true;
   chat.draft = '继续检查 src/hello.rs';
+});
+
+await fixture('review-center', chat => {
+  chat.reviewOpen = true;
+  chat.reviewComments = [
+    { id: 'review-a', path: '/sample-project/short.rs', startLine: 2, endLine: 2, codeSnippet: '    println!("hello");', comment: 'Extract this greeting into a pure function.', anchor: {document: 2, revision: 0, side: 'editor', sideRevision: 0, line: 2} },
+    { id: 'review-b', path: '/sample-project/src/main.rs', startLine: 3, endLine: 3, codeSnippet: '    greeting();', comment: 'Keep the original public API on this side.', anchor: {document: 3, revision: 0, side: 'after', sideRevision: 0, line: 3} },
+  ];
+});
+await fixture('review-draft', chat => {
+  chat.reviewOpen = true;
+  chat.reviewDraft = { id: 'review-new', path: '/sample-project/short.rs', startLine: 2, endLine: 2, codeSnippet: '    println!("hello");', comment: 'Could we extract this into a testable function?', anchor: {document: 2, revision: 0, side: 'editor', sideRevision: 0, line: 2} };
 });

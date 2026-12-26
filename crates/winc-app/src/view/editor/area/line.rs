@@ -108,6 +108,7 @@ impl Screen<'_> {
             inline_blame_hit,
             http_hits,
             note_hits,
+            review_hits,
             lsp_hits,
             inlay_hits,
             faded,
@@ -285,6 +286,30 @@ impl Screen<'_> {
         };
 
         self.draw_gutter(frame, &row, number, (lsp_actions, http_hits, note_hits));
+        if self.app.review_editor_enabled(self.doc) {
+            let target = crate::app::plugins::code::review::ReviewLine::editor(self.doc, row.line);
+            let width = (number.len().max(2) as f32 * self.cell).max(14.0);
+            let slot = Rect::new(
+                self.gutter.right() - GUTTER_PADDING - width,
+                row.gutter_y,
+                width,
+                self.lh,
+            );
+            if let Some(rect) = crate::view::draw_review_line(
+                self.app,
+                frame,
+                target,
+                slot,
+                Rect::new(
+                    self.gutter.x,
+                    self.text_rect.y,
+                    self.gutter.w,
+                    self.text_rect.h,
+                ),
+            ) {
+                review_hits.push((rect, target));
+            }
+        }
         self.draw_guides(
             frame,
             &row,

@@ -375,6 +375,7 @@ pub(super) fn draw_text_area(app: &mut App, frame: &mut Frame<'_>, index: usize)
         app.hits.inline_blame = scratch.inline_blame_hit;
         app.hits.http_runs = scratch.http_hits;
         app.hits.plugin_notes = scratch.note_hits;
+        app.hits.review.extend(scratch.review_hits);
     }
     draw_sticky(app, frame, index);
     if !partial || frame.damaged(layout.minimap) {
@@ -532,6 +533,7 @@ struct Scratch {
     http_hits: LineHits,
     /// 有提示或可以点击的插件标注。
     note_hits: NoteHits,
+    review_hits: Vec<(Rect, crate::app::plugins::code::review::ReviewLine)>,
     /// 这一帧所绘制的诊断及其提示。
     lsp_hits: Vec<crate::app::hits::DiagnosticHit>,
     /// 本帧绘制的内联提示各部分的命中范围。
@@ -578,6 +580,7 @@ impl Scratch {
             inline_blame_hit: None,
             http_hits: Vec::new(),
             note_hits: Vec::new(),
+            review_hits: Vec::new(),
             lsp_hits: Vec::new(),
             inlay_hits: Vec::new(),
             faded: Vec::new(),
