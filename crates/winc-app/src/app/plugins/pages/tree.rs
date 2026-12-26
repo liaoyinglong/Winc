@@ -245,6 +245,8 @@ pub(crate) enum NodeKind {
         keys: InputKeys,
         /// 是否接收粘贴的图片和放下的文件。
         images: bool,
+        /// 图片输入框是否还接收剪贴板中的非图片文件路径（作为 drop 事件）。
+        files: bool,
     },
     /// 分隔线。
     Separator,

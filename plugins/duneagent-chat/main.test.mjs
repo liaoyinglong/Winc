@@ -187,3 +187,156 @@ test('daemon token can only be addressed to local loopback', async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X/wAAAABJRU5ErkJggg==';
+test('pasted image is a real ACP ContentBlock, with inline token and retained history preview', async () => {
+  const { chat, clients, pages } = setup();
+  await tick();
+  chat.handle('winc/paste', { page: 'chat', tab: 12, id: 'prompt-1', mime: 'image/png', data: tinyPng });
+  assert.equal(chat.images.length, 1);
+  assert.match(chat.draft, /\[#image1\]/);
+  assert.ok(pages.some(p => p.method === 'winc/putImage' && p.params.data === tinyPng));
+  await chat.send();
+  const prompt = clients[0].requests.at(-1);
+  assert.equal(prompt.method, 'prompt/send');
+  assert.equal(prompt.params.displayPrompt, '[#image1]');
+  assert.deepEqual(prompt.params.prompt, [{ type: 'text', text: '[#image1]' }, { type: 'image', mimeType: 'image/png', data: tinyPng }]);
+  assert.equal(chat.images.length, 0);
+  assert.equal(chat.turns[0].images[0].dataUrl, 'data:image/png;base64,' + tinyPng);
+  chat.resetConnection();
+});
+test('mixed drop adds only ordinary file path text and encodes real images', async () => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'dune-attach-'));
+  const { chat, clients } = setup();
+  await tick();
+  const image = join(dir, 'screen.png');
+  const file = join(dir, 'notes with spaces.md');
+  try {
+    await writeFile(image, Buffer.from(tinyPng, 'base64'));
+    await writeFile(file, 'PRIVATE_CONTENT_ONLY_PATH_SHOULD_BE_SENT');
+    chat.handle('winc/drop', { page: 'chat', tab: 12, id: 'attachment-drop', paths: [file, image] });
+    await chat.send(); // waits for the accepted drop, even on an initially empty composer
+    const request = clients[0].requests.at(-1);
+    assert.equal(request.method, 'prompt/send');
+    assert.ok(request.params.displayPrompt.includes(file));
+    assert.ok(request.params.displayPrompt.includes('[#image1]'));
+    assert.ok(!JSON.stringify(request).includes('PRIVATE_CONTENT_ONLY_PATH_SHOULD_BE_SENT'));
+    assert.equal(request.params.prompt[1].data, tinyPng);
+  } finally { chat.resetConnection(); await rm(dir, { recursive: true, force: true }); }
+});
+test('choosing files uses host picker and removing an image clears token and block', async () => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'dune-choose-'));
+  const path = join(dir, 'image.png');
+  const { chat, clients } = setup();
+  await tick();
+  try {
+    await writeFile(path, Buffer.from(tinyPng, 'base64'));
+    chat.hostRequest = async (method, params) => {
+      assert.equal(method, 'winc/chooseFile'); assert.equal(params.multiple, true); return { paths: [path] };
+    };
+    await chat.chooseAttachments();
+    assert.equal(chat.images.length, 1);
+    chat.removeImage(chat.images[0].token);
+    assert.equal(chat.images.length, 0);
+    assert.ok(!chat.draft.includes('[#image'));
+    await chat.send('Just text');
+    assert.equal(clients[0].requests.at(-1).params.prompt, 'Just text');
+  } finally { chat.resetConnection(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('model and effort options, usage events, thinking, tool details and native diff', async () => {
+  const { chat, clients, pages } = setup();
+  await tick();
+  const ws = clients[0];
+  const rpc = ws.rpc.bind(ws);
+  ws.rpc = async (method, params) => {
+    if (method === 'config/setOption') {
+      ws.requests.push({ method, params });
+      return { sessionConfig: { ...chat.sessionConfig, modelId: params.value } };
+    }
+    return rpc(method, params);
+  };
+  await chat.newSession();
+  chat.sessionConfig = { modelId: 'm1', modelConfigId: 'model', availableModels: [{value:'m1',name:'Model 1'},{value:'m2',name:'Model 2'}], effortId: 'low', effortConfigId: 'effort', availableEfforts: [{value:'low',name:'Low'},{value:'high',name:'High'}] };
+  await chat.setOption('model', 'm2');
+  assert.equal(ws.requests.at(-1).params.configId, 'model');
+  assert.equal(chat.sessionConfig.modelId, 'm2');
+  await chat.setOption('effort', 'high');
+  assert.equal(ws.requests.at(-1).params.configId, 'effort');
+  ws.emit('acp/usageUpdate', { sessionId: 'new', usage: { usedTokens: 2000, contextWindow: 4000, inputTokens: 150, outputTokens: 15, cacheReadTokens: 100 } });
+  ws.emit('acp/agentThoughtChunk', { sessionId: 'new', text: 'Inspecting files.' });
+  ws.emit('acp/toolCall', { sessionId: 'new', toolCallId: 't1', title: 'Edit file', status: 'in_progress', rawInput: { path: '/project/short.rs' }, diff: { path: '/project/short.rs', oldText: 'old', newText: 'new' } });
+  ws.emit('acp/toolCall', { sessionId: 'new', toolCallId: 't1', status: 'completed', rawOutput: 'done' });
+  ws.emit('acp/turnFinished', { sessionId: 'new', stopReason: 'end_turn' });
+  assert.equal(chat.turns.at(-1).toolCalls[0].title, 'Edit file');
+  assert.equal(chat.turns.at(-1).toolCalls[0].rawOutput, 'done');
+  const flatten = nodes => nodes.flatMap(n => [n, ...flatten(n.children || [])]);
+  const find = label => flatten(chat.nodes()).find(n => n.type === 'button' && n.text.includes(label));
+  let node = find('Thinking'); assert.ok(node); chat.actions.get(node.id)();
+  assert.ok(flatten(chat.nodes()).some(n => n.type === 'markdown' && n.source === 'Inspecting files.'));
+  node = find('Used 1 tool'); chat.actions.get(node.id)();
+  node = find('Edit file'); chat.actions.get(node.id)();
+  let diff;
+  chat.hostRequest = async (method, params) => { diff = { method, params }; return {}; };
+  node = find('Open native diff'); chat.actions.get(node.id)(); await tick();
+  assert.equal(diff.method, 'winc/showDiff'); assert.equal(diff.params.left.text, 'old'); assert.equal(diff.params.right.text, 'new');
+  assert.ok(JSON.stringify(pages.at(-1)).includes('Context 50%'));
+  chat.resetConnection();
+});
+test('explicit queue submits next prompt only after previous turn completes', async () => {
+  const { chat, clients } = setup(); await tick();
+  await chat.send('first');
+  await chat.send('second');
+  assert.equal(chat.queue.length, 1);
+  assert.equal(clients[0].requests.filter(r => r.method === 'prompt/send').length, 1);
+  clients[0].emit('acp/turnFinished', { sessionId: 'new', stopReason: 'end_turn' });
+  await new Promise(r => setTimeout(r, 200));
+  assert.equal(chat.queue.length, 0);
+  assert.equal(clients[0].requests.filter(r => r.method === 'prompt/send').length, 2);
+  assert.equal(clients[0].requests.at(-1).params.displayPrompt, 'second');
+  chat.resetConnection();
+});
+test('approval list is project-scoped and requires an explicit confirmation', async () => {
+  const { chat, clients } = setup(); await tick();
+  const ws = clients[0], old = ws.rpc.bind(ws);
+  const local = { id:'local', kind:'project_session_dispatch', status:'pending', title:'Review work', payload:{ workspaceCwd:'/project', prompt:'Inspect project' } };
+  ws.rpc = async (method, params) => {
+    if (method === 'personalAgent/get') return { approvals: [local, {...local, id:'elsewhere', payload:{ workspaceCwd:'/other' }}, {...local, id:'unrelated', kind:'reply_draft'}] };
+    if (method === 'personalAgent/approvals/decide') { ws.requests.push({ method, params }); return { approval:{...local,status:'dispatched'} }; }
+    return old(method, params);
+  };
+  await chat.refreshApprovals();
+  assert.deepEqual(chat.approvals.map(a=>a.id), ['local']);
+  chat.hostRequest = async () => ({index:0});
+  await chat.decideApproval(local, 'approve');
+  assert.ok(!ws.requests.some(r=>r.method==='personalAgent/approvals/decide'));
+  chat.hostRequest = async () => ({index:1});
+  await chat.decideApproval(local, 'approve');
+  assert.deepEqual(ws.requests.at(-1).params,{id:'local',decision:'approve',force:false});
+  chat.resetConnection();
+});
+test('slash skill reference, selected-source review and history references use existing prompt protocol', async () => {
+  const { chat, clients } = setup(); await tick();
+  chat.agent = 'agy';
+  chat.slashCommands = [{name:'review',kind:'skill',filePath:'/project/skills/review.md'}];
+  chat.hostRequest = async (method) => {
+    if (method === 'winc/getEditor') return {path:'/project/main.rs',text:'line one\nline two',selections:[{start:{line:2,column:1},end:{line:2,column:4}}]};
+    return {value:'Please review this code'};
+  };
+  await chat.addReview();
+  chat.historyRefs = [{sessionId:'some',agentId:'pi',title:'Prior chat'}];
+  chat.draft = '/review';
+  await chat.send();
+  const args = clients[0].requests.at(-1).params;
+  assert.deepEqual(args.skillRefs,[{name:'review',filePath:'/project/skills/review.md'}]);
+  assert.equal(args.historyRefs[0].sessionId,'some');
+  assert.match(args.prompt,/line two/);
+  assert.match(args.prompt,/Referenced skills/);
+  chat.resetConnection();
+});

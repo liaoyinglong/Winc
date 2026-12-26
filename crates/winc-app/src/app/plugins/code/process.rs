@@ -879,6 +879,26 @@ impl App {
                 dropped,
             } => self.code_set_colors(plugin, (document, revision), lines, tokens, dropped),
             Inbound::OpenUrl { url } => self.code_open_url(plugin, &url, received),
+            Inbound::OpenPage { page } => {
+                let target = super::CodeTarget::Page {
+                    plugin: plugin.to_owned(),
+                    page,
+                };
+                if self
+                    .plugins
+                    .as_ref()
+                    .is_some_and(|p| receipt.current(&p.code, self.editor.root()))
+                    && self.code_available(&target)
+                    && self.code_allowed(plugin, "winc/openPage", received)
+                {
+                    self.run_code_target(
+                        &target,
+                        super::CodeSource::Button,
+                        crate::app::plugins::PluginTarget::Active,
+                    );
+                }
+            }
+
             Inbound::OpenFile {
                 file,
                 line,

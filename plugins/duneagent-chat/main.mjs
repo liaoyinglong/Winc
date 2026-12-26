@@ -6,6 +6,8 @@ import { homedir } from 'node:os';
 import { join, resolve, isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { stableId, pretty, toolUpdate, compactUsage, reviewFromEditor, reviewText, skillContext } from './format.mjs';
+import { validatedImage, inspectAttachment, appendReference, formatPath, removeReference, attachImage, makePrompt, imageBlocks, fromStoredImage, assetKey } from './attachments.mjs';
 
 const AGENTS = ['agy', 'pi'];
 const AGENT_NAMES = ['Antigravity', 'Pi'];
@@ -119,11 +121,40 @@ export class DaemonClient {
 
 const copyTurns = (turns = []) => turns.map(t => ({ ...t, toolCalls: [...(t.toolCalls ?? [])] }));
 const cap = (s, n = 24_000) => String(s ?? '').slice(-n);
+const excerpt = (s, n = 24_000) => { const text = String(s ?? ''); return text.length > n ? text.slice(0, n) + '\n… (preview truncated)' : text; };
 
 export class Chat {
-  constructor(sendPage, makeClient = options => new DaemonClient(options)) {
+  constructor(sendPage, makeClient = options => new DaemonClient(options), hostRequest = async () => { throw Error('Winc request unavailable.'); }, page = PAGE, openEditor = null) {
     this.sendPage = sendPage;
     this.makeClient = makeClient;
+    this.hostRequest = hostRequest;
+    this.page = page;
+    this.openEditor = openEditor;
+    this.images = [];
+    this.assets = new Set();
+    this.nextAssets = new Map();
+    this.assetBytes = 0;
+    this.attachmentQueue = Promise.resolve();
+    this.attaching = 0;
+    this.scope = 0;
+    this.expandedImages = new Set();
+    this.expanded = new Set();
+    this.actions = new Map();
+    this.sessionConfig = null;
+    this.usage = null;
+    this.quota = null;
+    this.keepalivePaused = false;
+    this.keepaliveStatus = null;
+    this.slashCommands = [];
+    this.reviewComments = [];
+    this.historyRefs = [];
+    this.queue = [];
+    this.queuePaused = false;
+    this.queueTimer = null;
+    this.backendState = 'disconnected';
+    this.approvals = [];
+    this.approvalLoaded = false;
+    this.slashQuery = '';
     this.tab = null;
     this.cwd = null;
     this.agent = null;
@@ -144,7 +175,7 @@ export class Chat {
     this.inputVersion = 0;
   }
   emit(method, data) {
-    if (this.tab !== null) this.sendPage(method, { page: PAGE, tab: this.tab, ...data });
+    if (this.tab !== null) this.sendPage(method, { page: this.page, tab: this.tab, ...data });
   }
   resetConnection() {
     ++this.epoch;
@@ -155,6 +186,9 @@ export class Chat {
     this.loading = this.busy = this.sending = false;
     clearTimeout(this.renderTimer);
     this.renderTimer = null;
+    clearTimeout(this.queueTimer);
+    this.queueTimer = null;
+    if (this.queue.length) this.queuePaused = true;
   }
   workspace(place) {
     const path = typeof place?.path === 'string' && isAbsolute(place.path) && !place.remote ? place.path : null;
@@ -165,6 +199,14 @@ export class Chat {
     this.sessions = [];
     this.turns = [];
     this.draft = '';
+    this.images = [];
+    this.expandedImages.clear();
+    this.expanded.clear();
+    this.sessionConfig = this.usage = this.quota = this.keepaliveStatus = null; this.approvals = []; this.approvalLoaded = false;
+    this.slashCommands = []; this.reviewComments = []; this.historyRefs = []; this.queue = []; this.queuePaused = false; this.approvals = []; this.approvalLoaded = false; this.slashQuery = '';
+    this.attaching = 0;
+    this.attachmentQueue = Promise.resolve();
+    ++this.scope;
     ++this.inputVersion;
     this.error = '';
     if (this.tab !== null) {
@@ -186,6 +228,7 @@ export class Chat {
       onClose: () => {
         if (this.epoch !== generation) return;
         this.status = 'disconnected'; this.loading = this.busy = this.sending = false;
+        if (this.queue.length) this.queuePaused = true;
         this.error = 'Connection closed. Retry to resume; prompts are never automatically resent.';
         this.render();
       },
@@ -198,11 +241,17 @@ export class Chat {
       this.workspaceKey = data.workspaceKey;
       this.agent = AGENTS.includes(data.agentId) ? data.agentId : 'agy';
       this.sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      this.backendState = data.connectionState || 'disconnected';
+      this.sessionConfig = data.sessionConfig ?? null;
+      this.slashCommands = data.slashCommands ?? [];
+      this.keepalivePaused = Boolean(data.keepalivePaused);
+      this.usage = this.quota = this.keepaliveStatus = null;
+      if (data.connectionError) this.error = cap(data.connectionError, 500);
       this.sessionId = null;
       this.turns = [];
       this.status = 'connected'; this.loading = false;
       this.subscribe();
-      if (resume && this.sessions.some(s => s.id === resume)) await this.load(resume);
+      if (resume) await this.load(resume);
     } catch (err) {
       if (this.epoch !== generation) return;
       client.close(); this.client = null; this.status = 'disconnected'; this.loading = false;
@@ -223,6 +272,10 @@ export class Chat {
       if (generation !== this.epoch) return;
       if (!data.session) throw new Error('Session is unavailable.');
       this.sessionId = data.session.id; this.turns = copyTurns(data.session.turns);
+      this.sessionConfig = data.sessionConfig ?? null;
+      this.usage = data.usage ?? null;
+      this.keepaliveStatus = data.keepaliveStatus ?? null;
+      this.slashCommands = data.slashCommands ?? this.slashCommands;
       this.busy = this.turns.some(t => t.isStreaming);
       this.subscribe();
     } catch (err) {
@@ -232,7 +285,12 @@ export class Chat {
     }
   }
   async create() {
+    const generation = this.epoch;
     const data = await this.request('sessions/create');
+    if (generation !== this.epoch) throw Error('Session creation superseded.');
+    this.sessionConfig = data.sessionConfig ?? this.sessionConfig;
+    this.slashCommands = data.slashCommands ?? this.slashCommands;
+    this.usage = this.keepaliveStatus = null;
     return data.session;
   }
   async newSession() {
@@ -250,25 +308,110 @@ export class Chat {
     if (!session?.id) throw new Error('Dune returned an invalid session.');
     this.sessions = [session, ...this.sessions.filter(s => s.id !== session.id)];
     this.sessionId = session.id; this.turns = copyTurns(session.turns);
+    if (this.queue.length) this.queuePaused = true;
     this.subscribe();
   }
+  setDraft(text) {
+    this.draft = text;
+    this.emit('winc/setInput', { id: `prompt-${this.inputVersion}`, value: text });
+  }
+  retainImages() {
+    this.images = this.images.filter(i => this.draft.includes(i.token));
+  }
+  addImage(image) {
+    const item = attachImage(this.images, this.draft, image);
+    this.images.push(item);
+    this.setDraft(appendReference(this.draft, item.token));
+    this.render();
+  }
+  enqueuePaths(paths, scope = this.scope) {
+    if (scope !== this.scope || !Array.isArray(paths) || !this.cwd || this.tab === null) return Promise.resolve();
+    const local = [...new Set(paths)].slice(0, 32);
+    this.attaching++;
+    this.render();
+    const queue = this.attachmentQueue.then(async () => {
+      for (const path of local) {
+        if (scope !== this.scope) return;
+        try {
+          const item = await inspectAttachment(path);
+          if (scope !== this.scope) return;
+          if (item.image) this.addImage(item.image);
+          else this.setDraft(appendReference(this.draft, formatPath(item.path)));
+        } catch (err) { if (scope === this.scope) this.error = cap(err.message, 500); }
+      }
+    }).finally(() => {
+      if (scope === this.scope) { this.attaching--; this.render(); }
+    });
+    this.attachmentQueue = queue;
+    return queue;
+  }
+  async chooseAttachments() {
+    const scope = this.scope;
+    try {
+      const response = await this.hostRequest('winc/chooseFile', { title: 'Attach files or images', multiple: true });
+      if (scope === this.scope) await this.enqueuePaths(response?.paths ?? []);
+    } catch (err) {
+      if (scope === this.scope) { this.error = cap(err.message, 500); this.render(); }
+    }
+  }
+  removeImage(token) {
+    this.images = this.images.filter(i => i.token !== token);
+    this.expandedImages.clear();
+    this.setDraft(removeReference(this.draft, token));
+    this.render();
+  }
+  imageNode(image, width = 132) {
+    const key = stableId(this.panelId, assetKey(image));
+    if (!this.nextAssets.has(key)) {
+      if (this.nextAssets.size >= 24 || this.assetBytes + image.size > 24_000_000) return { type: 'text', text: image.name || image.token || 'Image attachment (preview limit)', muted: true };
+      this.assetBytes += image.size;
+      this.nextAssets.set(key, image);
+    }
+    return { type: 'image', key, width, alt: image.name || image.token || 'Attachment' };
+  }
+  imageRows(images, editable = false, context = 'draft') {
+    return images.slice(0, 8).flatMap(image => {
+      const key = stableId(context, image.token, assetKey(image));
+      return [{
+        type: 'box', direction: 'row', gap: 8, children: [
+          this.imageNode(image, this.expandedImages.has(key) ? 300 : 128),
+          { type: 'box', gap: 4, children: [
+            { type: 'text', text: cap(image.token || image.name || 'Image', 80) },
+            { type: 'button', id: `image-view:${key}`, text: this.expandedImages.has(key) ? 'Shrink' : 'Preview' },
+            ...(editable ? [{ type: 'button', id: `image-remove:${image.token}`, text: 'Remove' }] : []),
+          ] },
+        ],
+      }];
+    });
+  }
   async send(value = this.draft) {
-    const prompt = String(value).trim();
-    if (!prompt || this.loading || this.busy || this.sending || this.status !== 'connected') return;
+    if (this.loading || this.sending || this.status !== 'connected') return;
+    if (this.busy) { this.queuePrompt(value); return; }
+    if (!String(value).trim() && !this.attaching) return;
+    // Disable the composer for this submission while already-requested file
+    // reads settle, so a dropped image can never accidentally be omitted.
+    if (value !== this.draft) this.draft = String(value);
     const generation = this.epoch;
     this.busy = this.sending = true; this.error = ''; this.render();
     try {
+      await this.attachmentQueue;
+      if (generation !== this.epoch) return;
+      const prompt = this.draft.trim();
+      if (!prompt) { this.busy = false; this.sending = false; this.render(); return; }
+      const attached = imageBlocks(prompt, this.images);
+      const prepared = this.preparePrompt(prompt, attached);
       if (!this.sessionId) {
         const session = await this.create();
         if (generation !== this.epoch) return;
         this.useSession(session);
       }
-      const sent = await this.request('prompt/send', { sessionId: this.sessionId, prompt, displayPrompt: prompt });
+      const sent = await this.request('prompt/send', { sessionId: this.sessionId, ...prepared });
       if (generation !== this.epoch) return;
       if (!sent?.ok) throw new Error('Dune did not accept the prompt.');
       // The daemon broadcasts userTurnAppended before acknowledging the send.
       // Clear only this submission, not a draft typed while the request was pending.
-      if (this.draft.trim() === prompt) { this.draft = ''; ++this.inputVersion; }
+      if (this.draft.trim() === prompt) { this.draft = ''; this.images = []; this.expandedImages.clear(); ++this.inputVersion; }
+      this.reviewComments = []; this.historyRefs = [];
     } catch (err) {
       if (generation !== this.epoch) return;
       this.error = cap(err.message, 500); this.busy = false;
@@ -278,6 +421,7 @@ export class Chat {
   async cancel() {
     if (!this.busy || !this.sessionId || this.loading) return;
     const generation = this.epoch;
+    if (this.queue.length) this.queuePaused = true;
     try { await this.request('prompt/cancel', { sessionId: this.sessionId }); }
     catch (err) { if (generation === this.epoch) { this.error = cap(err.message, 500); this.render(); } }
   }
@@ -291,11 +435,35 @@ export class Chat {
         this.turns = copyTurns(session.turns);
         this.busy = this.sending || this.turns.some(t => t.isStreaming);
       }
+      if (!this.busy && !this.sending && this.queue.length && !this.queuePaused) {
+        clearTimeout(this.queueTimer); this.queueTimer = setTimeout(() => void this.sendQueued(), 150);
+      }
+      this.render(); return;
+    }
+    if (type === 'acp/connectionState') {
+      this.backendState = payload.state || 'disconnected';
+      if (payload.error) this.error = cap(payload.error, 500);
+      this.render(); return;
+    }
+    if (type === 'acp/availableCommands') {
+      this.slashCommands = payload.items ?? []; this.render(); return;
+    }
+    if (type === 'acp/sessionConfig' && (!payload.sessionId || payload.sessionId === this.sessionId)) {
+      this.sessionConfig = payload.config ?? null; this.render(); return;
+    }
+    if (type === 'daemon/quotaUpdated') {
+      const quotas = Object.values(payload.quotas ?? {});
+      this.quota = quotas.find(q => q.groupName === this.quota?.groupName) ?? quotas[0] ?? this.quota;
       this.render(); return;
     }
     if (payload.sessionId !== this.sessionId || !this.sessionId) return;
+    if (type === 'acp/usageUpdate') { this.usage = payload.usage; this.scheduleRender(); return; }
+    if (type === 'daemon/keepaliveStatus') { this.keepaliveStatus = payload.status; this.render(); return; }
+    if (type === 'daemon/keepaliveCapped') { this.error = 'Keep-alive reached its limit.'; this.render(); return; }
+
     if (type === 'daemon/userTurnAppended') {
-      this.turns.push({ id: randomUUID(), role: 'user', text: payload.prompt, createdAt: payload.timestamp });
+      const images = imageBlocks(payload.prompt, this.images).map(i => ({ token: i.token, name: i.name, dataUrl: `data:${i.mimeType};base64,${i.data}` }));
+      this.turns.push({ id: randomUUID(), role: 'user', text: payload.prompt, createdAt: payload.timestamp, images });
       this.busy = true;
     } else if (type === 'acp/agentMessageChunk' || type === 'acp/agentThoughtChunk' || type === 'acp/toolCall') {
       let turn = this.turns.at(-1);
@@ -303,18 +471,21 @@ export class Chat {
         turn = { id: randomUUID(), role: 'assistant', text: '', thought: '', toolCalls: [], isStreaming: true };
         this.turns.push(turn);
       }
-      if (type === 'acp/agentMessageChunk') turn.text = cap(turn.text + payload.text);
-      if (type === 'acp/agentThoughtChunk') turn.thought = cap(turn.thought + payload.text);
+      if (type === 'acp/agentMessageChunk') turn.text = cap(turn.text + payload.text, 250_000);
+      if (type === 'acp/agentThoughtChunk') turn.thought = cap(turn.thought + payload.text, 100_000);
       if (type === 'acp/toolCall') {
-        turn.toolCalls = (turn.toolCalls ?? []).filter(t => t.toolCallId !== payload.toolCallId);
-        turn.toolCalls.push({ toolCallId: payload.toolCallId, title: cap(payload.title, 500), status: cap(payload.status, 100) });
+        const tools = turn.toolCalls ??= [];
+        const index = tools.findIndex(t => t.toolCallId === payload.toolCallId);
+        const tool = toolUpdate(index >= 0 ? tools[index] : null, payload);
+        if (index >= 0) tools[index] = tool; else tools.push(tool);
       }
       this.busy = true;
     } else if (type === 'acp/turnFinished' || type === 'acp/error') {
       this.busy = false;
       const turn = this.turns.at(-1);
       if (turn?.role === 'assistant') turn.isStreaming = false;
-      if (type === 'acp/error') this.error = cap(payload.message, 500);
+      if (type === 'acp/error') { this.error = cap(payload.message, 500); this.queuePaused = true; }
+      else if (this.queue.length && !this.queuePaused) this.queueTimer = setTimeout(() => void this.sendQueued(), 150);
       this.render(); return;
     } else return;
     this.scheduleRender();
@@ -322,6 +493,195 @@ export class Chat {
   scheduleRender() {
     if (this.renderTimer !== null) return;
     this.renderTimer = setTimeout(() => { this.renderTimer = null; this.render(); }, 50);
+  }
+  preparePrompt(prompt, attached) {
+    const review = reviewText(this.reviewComments);
+    const displayPrompt = [review, prompt].filter(Boolean).join('\n\n');
+    const skillRefs = this.agent === 'agy' ? skillContext(prompt, this.slashCommands) : [];
+    const instructions = skillRefs.length ? 'Referenced skills (read the SKILL.md file and follow its instructions):\n' + skillRefs.map(s => `- ${s.name}: ${s.filePath}`).join('\n') : '';
+    const full = [displayPrompt, instructions].filter(Boolean).join('\n\n');
+    return { prompt: makePrompt(prompt, attached, full), displayPrompt,
+      ...(skillRefs.length ? { skillRefs } : {}),
+      ...(this.historyRefs.length ? { historyRefs: this.historyRefs.slice() } : {}) };
+  }
+  async setOption(kind, value) {
+    if (!value || this.loading || this.busy || this.sending) return;
+    const generation = this.epoch;
+    this.loading = true; this.error = ''; this.render();
+    try {
+      if (!this.sessionId) this.useSession(await this.create());
+      if (generation !== this.epoch) return;
+      const configId = kind === 'model' ? this.sessionConfig?.modelConfigId : this.sessionConfig?.effortConfigId;
+      if (!configId) throw Error('The agent did not advertise this configuration option.');
+      const data = await this.request('config/setOption', { sessionId: this.sessionId, configId, value });
+      if (generation === this.epoch) { this.sessionConfig = data.sessionConfig ?? this.sessionConfig; this.quota = null; }
+    } catch (err) { if (generation === this.epoch) this.error = cap(err.message, 500); }
+    finally { if (generation === this.epoch) { this.loading = false; this.render(); } }
+  }
+  async refreshQuota() {
+    const generation = this.epoch;
+    try {
+      const data = await this.client.rpc('quota/get', { cwd: this.cwd, ...(this.sessionConfig?.modelId ? { modelId: this.sessionConfig.modelId } : {}), force: true });
+      if (generation === this.epoch) this.quota = data.quota;
+    } catch (err) { if (generation === this.epoch) this.error = cap(err.message, 500); }
+    this.render();
+  }
+  async toggleKeepalive() {
+    const generation = this.epoch;
+    try {
+      const data = await this.client.rpc('keepalive/togglePause', { cwd: this.cwd, paused: !this.keepalivePaused });
+      if (generation === this.epoch) this.keepalivePaused = Boolean(data.paused);
+    } catch (err) { if (generation === this.epoch) this.error = cap(err.message, 500); }
+    this.render();
+  }
+  async syncSessions() {
+    if (this.busy || this.loading || this.sending) return;
+    const generation = this.epoch; this.loading = true; this.render();
+    try {
+      const result = await this.request('sessions/sync');
+      if (generation === this.epoch) this.sessions = result.sessions ?? this.sessions;
+    } catch (err) { if (generation === this.epoch) this.error = cap(err.message, 500); }
+    finally { if (generation === this.epoch) { this.loading = false; this.render(); } }
+  }
+  async pickHistory(reference = false) {
+    if (this.busy || this.loading || this.sending) return;
+    const generation = this.epoch;
+    try {
+      const { sessions = [] } = await this.client.rpc('sessions/listAll', { cwd: this.cwd });
+      if (generation !== this.epoch) return;
+      const options = sessions.slice(0, 150);
+      if (!options.length) { this.error = 'No historical sessions.'; this.render(); return; }
+      const chosen = await this.hostRequest('winc/showPick', { title: reference ? 'Reference history' : 'Open session history', items: options.map(s => ({ label: cap(s.title || s.sessionId, 130), detail: `${s.agentId} · ${s.turnCount ?? 0} turns` })) });
+      if (generation !== this.epoch || !Number.isInteger(chosen?.index)) return;
+      const session = options[chosen.index];
+      if (!session || !AGENTS.includes(session.agentId)) return;
+      if (reference) {
+        if (!this.historyRefs.some(x => x.sessionId === session.sessionId && x.agentId === session.agentId)) this.historyRefs.push({ sessionId: session.sessionId, agentId: session.agentId, title: session.title || session.sessionId });
+        this.render();
+      } else if (session.agentId === this.agent) await this.load(session.sessionId);
+      else await this.connect(session.agentId, session.sessionId);
+    } catch (err) { if (generation === this.epoch) { this.error = cap(err.message, 500); this.render(); } }
+  }
+  async deleteSession() {
+    if (!this.sessionId || this.busy || this.loading || this.sending) return;
+    const generation = this.epoch, sessionId = this.sessionId;
+    try {
+      const confirm = await this.hostRequest('winc/showPick', { title: 'Delete this session? This cannot be undone.', items: [{ label: 'Cancel' }, { label: 'Delete session' }], selected: 0 });
+      if (generation !== this.epoch || this.sessionId !== sessionId || confirm?.index !== 1) return;
+      const response = await this.request('sessions/delete', { sessionId });
+      if (generation !== this.epoch) return;
+      this.sessions = response.sessions ?? this.sessions.filter(s => s.id !== sessionId);
+      this.sessionId = null; this.turns = []; this.usage = this.keepaliveStatus = null; this.subscribe(); this.render();
+    } catch (err) { if (generation === this.epoch) { this.error = cap(err.message, 500); this.render(); } }
+  }
+  async pickSlash() {
+    const generation = this.epoch;
+    try {
+      const commands = (await this.request('slashCommands/get')).commands ?? this.slashCommands;
+      if (generation !== this.epoch) return;
+      this.slashCommands = commands;
+      if (!commands.length) { this.error = 'No slash commands advertised.'; this.render(); return; }
+      const options = commands.slice(0, 150);
+      const chosen = await this.hostRequest('winc/showPick', { title: 'Commands and skills', items: options.map(s => ({ label: '/' + String(s.name || '').replace(/^\//, ''), detail: cap(s.description, 300) })) });
+      if (generation !== this.epoch || !Number.isInteger(chosen?.index)) return;
+      const item = options[chosen.index];
+      if (item) this.setDraft(appendReference(this.draft, item.insertText || '/' + item.name.replace(/^\//, '')));
+      this.render();
+    } catch (err) { if (generation === this.epoch) { this.error = cap(err.message, 500); this.render(); } }
+  }
+  slashSuggestions() {
+    const match = /(?:^|\s)\/([\w.-]*)$/.exec(this.draft);
+    if (!match) return [];
+    const query = match[1].toLowerCase();
+    return this.slashCommands.filter(s => String(s.name || '').replace(/^\//, '').toLowerCase().startsWith(query)).slice(0, 5);
+  }
+  insertSlash(item) {
+    const inserted = item.insertText || '/' + item.name.replace(/^\//, '');
+    this.setDraft(this.draft.replace(/(^|\s)\/[\w.-]*$/, (_, gap) => gap + inserted + ' '));
+    this.render();
+  }
+  projectApproval(item) {
+    const normal = value => {
+      if (typeof value !== 'string') return null;
+      const result = value.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+      return process.platform === 'win32' ? result.toLowerCase() : result;
+    };
+    return item?.kind === 'project_session_dispatch' && normal(item.payload?.workspaceCwd) === normal(this.cwd);
+  }
+  async refreshApprovals() {
+    const scope = this.scope, generation = this.epoch;
+    try {
+      // This is the daemon's personal-agent project dispatch queue, not ACP's
+      // session/request_permission (which the daemon handles internally).
+      const result = await this.client.rpc('personalAgent/get', {});
+      if (scope !== this.scope || generation !== this.epoch) return;
+      this.approvals = (result.approvals ?? []).filter(i => this.projectApproval(i));
+      this.approvalLoaded = true; this.expanded.add('approvals'); this.render();
+    } catch (err) { if (scope === this.scope) { this.error = cap(err.message, 500); this.render(); } }
+  }
+  async decideApproval(item, decision) {
+    const scope = this.scope, generation = this.epoch;
+    if (!this.projectApproval(item) || item.status !== 'pending') return;
+    if (decision === 'approve' && String(item.payload?.prompt ?? '').length > 50000) { this.error = 'Approval is too large to review safely here; use Dune dashboard.'; this.render(); return; }
+    try {
+      const confirm = await this.hostRequest('winc/showPick', {
+        title: `${decision === 'approve' ? 'Approve' : 'Reject'} project dispatch: ${cap(item.title, 80)}`,
+        items: [{ label: 'Cancel' }, { label: decision === 'approve' ? 'Approve and dispatch' : 'Reject', detail: cap(item.summary || item.payload?.prompt, 300) }],
+      });
+      if (scope !== this.scope || generation !== this.epoch || confirm?.index !== 1) return;
+      // Never force a conflicting dispatch or approve an unrelated workspace.
+      const result = await this.client.rpc('personalAgent/approvals/decide', { id: item.id, decision, force: false });
+      if (scope !== this.scope || generation !== this.epoch) return;
+      if (result.conflictWarning) this.error = cap(result.conflictWarning, 500);
+      const updated = result.approval;
+      if (updated?.id === item.id) this.approvals = this.approvals.map(i => i.id === item.id ? updated : i);
+      this.render();
+    } catch (err) { if (scope === this.scope) { this.error = cap(err.message, 500); this.render(); } }
+  }
+  async addReview() {
+    const generation = this.epoch;
+    try {
+      // Only request editor contents in response to this explicit user action.
+      const editor = await this.hostRequest('winc/getEditor', { text: true });
+      if (generation !== this.epoch) return;
+      const result = await this.hostRequest('winc/showInput', { title: 'Review comment for selected code', placeholder: 'Describe the change you want' });
+      if (generation !== this.epoch || !result?.value?.trim()) return;
+      this.reviewComments.push(reviewFromEditor(editor, result.value));
+      this.render();
+    } catch (err) { if (generation === this.epoch) { this.error = cap(err.message, 500); this.render(); } }
+  }
+  queuePrompt(value = this.draft) {
+    if (!this.sessionId || this.attaching || this.sending || this.status !== 'connected') return;
+    const text = String(value).trim();
+    if (!text || this.queue.length >= 10) return;
+    this.queue.push({ id: randomUUID(), sessionId: this.sessionId, agent: this.agent, workspace: this.cwd, payload: this.preparePrompt(text, imageBlocks(text, this.images)), images: imageBlocks(text, this.images) });
+    this.draft = ''; this.images = []; this.reviewComments = []; this.historyRefs = []; ++this.inputVersion;
+    this.render();
+  }
+  async sendQueued() {
+    if (this.busy || this.sending || this.loading || this.status !== 'connected') return;
+    const first = this.queue[0];
+    if (!first || first.sessionId !== this.sessionId || first.agent !== this.agent || first.workspace !== this.cwd) {
+      if (first) { this.queuePaused = true; this.error = 'Queued prompts belong to another session. Switch back or remove them.'; this.render(); }
+      return;
+    }
+    const generation = this.epoch;
+    this.busy = this.sending = true; this.queuePaused = false; this.render();
+    try {
+      await this.request('prompt/send', { sessionId: first.sessionId, ...first.payload });
+      if (generation === this.epoch) this.queue.shift();
+    } catch (err) {
+      if (generation === this.epoch) {
+        // The daemon may have accepted the request before disconnecting; do not retry automatically.
+        this.error = cap(err.message, 500); this.queuePaused = true; this.busy = false;
+      }
+    } finally { if (generation === this.epoch) { this.sending = false; this.render(); } }
+  }
+  action(id, fn) { this.actions.set(id, fn); return id; }
+  toggle(id) { if (this.expanded.has(id)) this.expanded.delete(id); else this.expanded.add(id); this.render(); }
+  async showDiff(tool) {
+    try { await this.hostRequest('winc/showDiff', { title: tool.diff?.path || tool.title || 'Agent change', left: { title: 'Before', text: tool.diff?.oldText ?? '' }, right: { title: 'After', text: tool.diff?.newText ?? '' } }); }
+    catch (err) { this.error = cap(err.message, 500); this.render(); }
   }
   visibleSessions() {
     const sessions = this.sessions.slice(0, 100);
@@ -332,9 +692,11 @@ export class Chat {
     return sessions;
   }
   nodes() {
+    this.actions.clear();
     const button = (id, text, primary = false, disabled = false) => ({ type: 'button', id, text, primary, disabled });
     const txt = (text, muted = false) => ({ type: 'text', text, muted });
-    const row = children => ({ type: 'box', direction: 'row', gap: 8, children });
+    const row = children => ({ type: 'box', direction: 'row', gap: 6, children });
+    const bind = (id, label, fn, disabled = false) => button(this.action(id, fn), label, false, disabled);
     const nodes = [{ type: 'heading', text: 'Dune Chat' }];
     if (!this.cwd) { nodes.push(txt('Open a local project folder to chat.', true)); return nodes; }
     if (this.status !== 'connected') {
@@ -344,34 +706,134 @@ export class Chat {
       return nodes;
     }
     const sessions = this.visibleSessions();
+    const locked = this.busy || this.loading || this.sending;
+    const model = this.sessionConfig ?? {};
     nodes.push(
-      txt('Connected · local duneagent', true),
-      { type: 'select', id: 'agent', kind: 'buttons', options: AGENT_NAMES, value: Math.max(0, AGENTS.indexOf(this.agent)), disabled: this.busy || this.loading },
-      { type: 'select', id: 'session', options: ['Select session…', ...sessions.map(s => cap(s.title || s.id, 100))], value: Math.max(0, sessions.findIndex(s => s.id === this.sessionId) + 1), disabled: this.busy || this.loading },
-      row([button('new', '+ New session', false, this.busy || this.loading), button('retry', 'Reconnect', false, this.busy || this.loading)]),
-      { type: 'separator' }
+      txt(`Connected · local duneagent · ${this.backendState}`, true),
+      { type: 'select', id: 'agent', kind: 'buttons', options: AGENT_NAMES, value: Math.max(0, AGENTS.indexOf(this.agent)), disabled: locked },
+      { type: 'select', id: 'session', compact: true, options: ['Select session…', ...sessions.map(s => cap(s.title || s.id, 100))], value: Math.max(0, sessions.findIndex(s => s.id === this.sessionId) + 1), disabled: locked },
+      row([button('new', '+ New', false, locked), button('history', 'History', false, locked), button('sync', 'Sync', false, locked), button('delete-session', 'Delete', false, locked || !this.sessionId)]),
     );
-    if (!this.turns.length) nodes.push(txt('Ask an agent about your workspace.', true));
-    for (const turn of this.turns.slice(-24)) {
-      nodes.push({ type: 'heading', text: turn.role === 'user' ? 'You' : AGENT_NAMES[AGENTS.indexOf(this.agent)] ?? 'Agent' });
-      if (turn.text) nodes.push({ type: 'markdown', source: cap(turn.text) });
-      if (turn.toolCalls?.length) nodes.push(txt(turn.toolCalls.slice(-8).map(t => `${t.status || 'Tool'} · ${t.title || 'Action'}`).join('\n'), true));
-      if (turn.error) nodes.push(txt(cap(turn.error, 500)));
+    if (model.availableModels?.length) nodes.push({ type: 'select', id: 'model', label: 'Model', options: model.availableModels.map(x => x.name || x.value), value: Math.max(0, model.availableModels.findIndex(x => x.value === model.modelId)), disabled: locked });
+    else if (model.modelName || model.modelId) nodes.push(txt(model.modelName || model.modelId, true));
+    if (model.availableEfforts?.length) nodes.push({ type: 'select', id: 'effort', label: 'Reasoning', kind: 'buttons', options: model.availableEfforts.map(x => x.name || x.value), value: Math.max(0, model.availableEfforts.findIndex(x => x.value === model.effortId)), disabled: locked });
+    if (this.usage?.contextWindow > 0) nodes.push({ type: 'progress', id: 'context-progress', value: Math.min(1, Math.max(0, this.usage.usedTokens / this.usage.contextWindow)), text: `Context ${Math.round(this.usage.usedTokens / this.usage.contextWindow * 100)}%` });
+    nodes.push(row([bind('telemetry', this.expanded.has('telemetry') ? '▾ Usage' : '▸ Usage', () => this.toggle('telemetry')), button('retry', 'Reconnect', false, locked), button('approvals', 'Approvals'), ...(this.page === PAGE && this.openEditor ? [button('editor-tab', 'Open tab')] : [])]));
+    if (this.expanded.has('telemetry')) {
+      for (const line of compactUsage(this.usage)) nodes.push(txt(line, true));
+      if (this.quota?.windows) for (const window of this.quota.windows) nodes.push({ type: 'progress', value: Math.min(1, Math.max(0, window.usedPercent / 100)), text: `${window.label}: ${window.usedPercent}% used${window.resetsAt ? ' · ' + window.resetsAt : ''}` });
+      if (this.quota?.error) nodes.push(txt(this.quota.error, true));
+      if (this.keepaliveStatus) nodes.push(txt(`Keep-alive: ${this.keepaliveStatus.enabled ? 'enabled' : 'off'} · ${this.keepaliveStatus.count ?? 0} pings`, true));
+      nodes.push(row([button('quota', 'Refresh quota', false, this.loading), button('keepalive', this.keepalivePaused ? 'Resume keep-alive' : 'Pause keep-alive')]));
     }
+    nodes.push({ type: 'separator' });
+    const transcript = [];
+    if (this.approvalLoaded && this.expanded.has('approvals')) {
+      transcript.push(row([bind('hide-approvals', '▾ Project approvals', () => this.toggle('approvals')), button('approvals', 'Refresh')]));
+      if (!this.approvals.length) transcript.push(txt('No dispatch approvals for this workspace.', true));
+      for (const item of this.approvals.slice(0, 30)) {
+        transcript.push({ type: 'box', style: 'card', children: [
+          txt(`${item.status} · ${item.title}`), txt(cap(item.summary, 1000), true),
+          ...(item.payload?.prompt ? [{ type: 'markdown', source: excerpt(item.payload.prompt, 50000) }] : []),
+          ...(item.status === 'pending' ? [row([
+            bind(`approve:${stableId(item.id)}`, 'Approve…', () => void this.decideApproval(item, 'approve')),
+            bind(`reject:${stableId(item.id)}`, 'Reject…', () => void this.decideApproval(item, 'reject')),
+          ])] : []),
+        ] });
+      }
+    }
+    if (!this.turns.length) transcript.push(txt('Ask an agent about your workspace.', true));
+    let remainingText = 420_000;
+    const bounded = (value, limit = 24000) => {
+      const result = excerpt(value, Math.max(0, Math.min(limit, remainingText)));
+      remainingText = Math.max(0, remainingText - result.length);
+      return result;
+    };
+    for (const turn of this.turns.slice(-24)) {
+      const turnKey = stableId(turn.id, turn.createdAt, turn.role);
+      transcript.push({ type: 'heading', text: turn.role === 'user' ? 'You' : AGENT_NAMES[AGENTS.indexOf(this.agent)] ?? 'Agent' });
+      if (turn.thought) {
+        const id = `thought:${turnKey}`;
+        transcript.push(bind(id, this.expanded.has(id) ? '▾ Thinking' : '▸ Thinking', () => this.toggle(id)));
+        if (this.expanded.has(id)) transcript.push({ type: 'markdown', source: bounded(turn.thought, 32000) });
+      }
+      if (turn.toolCalls?.length) {
+        const group = `tools:${turnKey}`;
+        const running = turn.toolCalls.some(t => t.status === 'in_progress' || t.status === 'pending');
+        transcript.push(bind(group, `${this.expanded.has(group) ? '▾' : '▸'} ${running ? 'Running' : 'Used'} ${turn.toolCalls.length} tool${turn.toolCalls.length === 1 ? '' : 's'}`, () => this.toggle(group)));
+        if (this.expanded.has(group)) {
+          for (const tool of turn.toolCalls.slice(-20)) {
+            const id = `tool:${stableId(turnKey, tool.toolCallId)}`;
+            transcript.push(bind(id, `${this.expanded.has(id) ? '▾' : '▸'} ${cap(tool.title || 'Tool', 160)} · ${tool.status || 'unknown'}`, () => this.toggle(id)));
+            if (!this.expanded.has(id)) continue;
+            const raw = `raw:${id}`;
+            transcript.push(bind(raw, this.expanded.has(raw) ? 'Structured view' : 'Raw JSON', () => this.toggle(raw)));
+            if (this.expanded.has(raw)) transcript.push({ type: 'code', language: 'json', text: bounded(pretty(tool), 40000) });
+            else {
+              if (tool.rawInput !== undefined) transcript.push(txt('Input', true), { type: 'code', language: 'json', text: bounded(pretty(tool.rawInput), 18000) });
+              if (tool.rawOutput !== undefined) transcript.push(txt('Output', true), { type: 'code', language: 'text', text: bounded(pretty(tool.rawOutput), 36000) });
+              if (tool.diff) transcript.push(bind(`diff:${id}`, 'Open native diff · ' + cap(tool.diff.path || '', 90), () => void this.showDiff(tool)));
+              for (const [i, location] of (tool.locations ?? []).slice(0, 10).entries()) {
+                if (!isAbsolute(location.path)) continue;
+                transcript.push(bind(`loc:${id}:${i}`, 'Open ' + cap(location.path, 80) + (location.line ? ':' + location.line : ''), () => this.sendPage('winc/openFile', { path: location.path, ...(location.line ? { line: location.line } : {}) })));
+              }
+            }
+          }
+        }
+      }
+      if (turn.text) {
+        const id = `message:${turnKey}`;
+        transcript.push({ type: 'markdown', source: bounded(turn.text, this.expanded.has(id) ? 100000 : 24000) });
+        if (turn.text.length > 24000) transcript.push(bind(id, this.expanded.has(id) ? 'Collapse long message' : 'Expand long message', () => this.toggle(id)));
+      }
+      const stored = (turn.images ?? []).map(fromStoredImage).filter(Boolean);
+      if (stored.length) transcript.push(...this.imageRows(stored, false, turnKey));
+      if (turn.error) transcript.push(txt(cap(turn.error, 500)));
+      if (turn.stopReason && turn.stopReason !== 'end_turn') transcript.push(txt(`Stopped: ${turn.stopReason}`, true));
+    }
+    nodes.push({ type: 'box', id: 'transcript', grow: true, anchor: 'end', drop: true, children: transcript });
     if (this.error) nodes.push(txt(this.error));
     if (this.busy) nodes.push(txt('Agent is working…', true));
-    nodes.push({ type: 'separator' }, { type: 'input', id: `prompt-${this.inputVersion}`, multiline: true, submit: 'enter', placeholder: 'Ask Dune…', value: this.draft },
-      row([button('send', 'Send', true, this.busy || this.loading), button('stop', 'Stop', false, !this.busy || !this.sessionId)]));
+    if (this.queue.length) {
+      nodes.push(txt(`Queued prompts (${this.queue.length})${this.queuePaused ? ' · paused' : ''}`, true));
+      for (const q of this.queue) nodes.push(row([txt(cap(q.payload.displayPrompt, 120)), bind(`remove-queue:${q.id}`, 'Remove', () => { this.queue = this.queue.filter(x => x.id !== q.id); this.render(); })]));
+      if (this.queuePaused && !this.busy) nodes.push(button('send-queued', 'Send next queued'));
+    }
+    if (this.reviewComments.length) for (const review of this.reviewComments) {
+      nodes.push(txt(`Review ${review.path}:${review.startLine} · ${cap(review.comment, 180)}`, true),
+        bind(`remove-review:${review.id}`, 'Remove review comment', () => { this.reviewComments = this.reviewComments.filter(x => x.id !== review.id); this.render(); }));
+    }
+    if (this.historyRefs.length) for (const ref of this.historyRefs) {
+      nodes.push(txt('History reference: ' + ref.title, true), bind(`remove-ref:${stableId(ref.sessionId, ref.agentId)}`, 'Remove reference', () => { this.historyRefs = this.historyRefs.filter(x => x.sessionId !== ref.sessionId || x.agentId !== ref.agentId); this.render(); }));
+    }
+    nodes.push({ type: 'separator' });
+    if (this.images.length) nodes.push({ type: 'box', id: 'attachment-tray', maxHeight: 160, children: this.imageRows(this.images, true) });
+    nodes.push(
+      { type: 'box', id: 'attachment-drop', drop: true, children: [
+        { type: 'input', id: `prompt-${this.inputVersion}`, multiline: true, images: true, files: true, submit: 'enter', placeholder: 'Ask Dune… paste or drop files and images', value: this.draft, disabled: this.sending },
+        row([button('attach', '+ Attach', false, this.sending), button('slash', '/ Skills', false, locked), button('review', 'Review', false, locked), button('history-ref', 'Reference', false, locked)]),
+        row([button('send', this.busy ? 'Queue' : 'Send', true, this.loading || this.sending), button('stop', 'Stop', false, !this.busy || !this.sessionId)]),
+      ]});
+    if (this.attaching) nodes.push(txt('Preparing attachments…', true));
+    if (!this.sending) for (const item of this.slashSuggestions()) nodes.push(bind(`slash-suggest:${stableId(item.name)}`, '/' + item.name.replace(/^\//, '') + (item.kind === 'skill' ? ' · Skill' : ''), () => this.insertSlash(item)));
     return nodes;
   }
   render() {
     clearTimeout(this.renderTimer); this.renderTimer = null;
-    this.emit('winc/render', { nodes: this.nodes(), width: 'wide' });
+    this.nextAssets = new Map(); this.assetBytes = 0;
+    const nodes = this.nodes();
+    // Send binary image payload once and refer to native page assets by key.
+    for (const [key, image] of this.nextAssets) {
+      if (!this.assets.has(key)) this.sendPage('winc/putImage', { key, mime: image.mimeType, data: image.data });
+    }
+    this.emit('winc/render', { nodes, width: 'wide' });
+    for (const key of this.assets) if (!this.nextAssets.has(key)) this.sendPage('winc/putImage', { key, data: null });
+    this.assets = new Set(this.nextAssets.keys());
   }
   handle(method, params = {}) {
     if (method === 'winc/initialize') { this.workspace(params.workspace); return; }
     if (method === 'winc/workspaceChanged') { this.workspace(params); return; }
-    if (method === 'winc/pageOpened' && params.page === PAGE) {
+    if (method === 'winc/pageOpened' && params.page === this.page) {
       this.tab = params.tab; this.render();
       if (this.cwd && this.status === 'disconnected') void this.connect();
       return;
@@ -380,26 +842,65 @@ export class Chat {
       if (this.client && this.status === 'connected') {
         try { this.client.send({ type: 'unsubscribe', clientPanelId: this.panelId }); } catch {}
       }
+      for (const key of this.assets) this.sendPage('winc/putImage', { key, data: null });
+      this.assets.clear(); this.images = []; ++this.scope;
       this.tab = null; this.resetConnection(); return;
     }
-    if (params.page !== PAGE || params.tab !== this.tab || this.tab === null) return;
+    if (params.page !== this.page || params.tab !== this.tab || this.tab === null) return;
     if ((method === 'winc/input' || method === 'winc/submit') && params.id === `prompt-${this.inputVersion}`) {
       this.draft = String(params.value ?? '');
+      const count = this.images.length;
+      this.retainImages();
       if (method === 'winc/submit') void this.send(this.draft);
+      else {
+        const query = this.slashSuggestions().map(s => s.name).join(' ');
+        if (count !== this.images.length || query !== this.slashQuery) { this.slashQuery = query; this.render(); }
+      }
     }
+    if (method === 'winc/paste' && params.id === `prompt-${this.inputVersion}` && !this.sending) {
+      try { this.addImage(validatedImage(params.data, params.mime)); }
+      catch (err) { this.error = cap(err.message, 500); this.render(); }
+    }
+    if (method === 'winc/drop' && [`prompt-${this.inputVersion}`, 'attachment-drop', 'transcript'].includes(params.id) && !this.sending) void this.enqueuePaths(params.paths);
     if (method === 'winc/change' && !this.loading && !this.busy && !this.sending) {
       const index = Array.isArray(params.value) ? params.value[0] : params.value;
       if (params.id === 'agent' && AGENTS[index] && AGENTS[index] !== this.agent) void this.connect(AGENTS[index], null);
+      if (params.id === 'model' && Number.isInteger(index)) {
+        const option = this.sessionConfig?.availableModels?.[index]; if (option) void this.setOption('model', option.value);
+      }
+      if (params.id === 'effort' && Number.isInteger(index)) {
+        const option = this.sessionConfig?.availableEfforts?.[index]; if (option) void this.setOption('effort', option.value);
+      }
       if (params.id === 'session' && Number.isInteger(index) && index > 0) {
         const session = this.visibleSessions()[index - 1];
         if (session) void this.load(session.id);
       }
     }
     if (method === 'winc/click') {
+      const action = this.actions.get(params.id);
+      if (action) { action(); return; }
       if (params.id === 'retry' && !this.loading && !this.busy && !this.sending) void this.connect();
       else if (params.id === 'new') void this.newSession();
       else if (params.id === 'send') void this.send();
       else if (params.id === 'stop') void this.cancel();
+      else if (params.id === 'attach' && !this.sending) void this.chooseAttachments();
+      else if (params.id === 'history') void this.pickHistory(false);
+      else if (params.id === 'history-ref') void this.pickHistory(true);
+      else if (params.id === 'sync') void this.syncSessions();
+      else if (params.id === 'delete-session') void this.deleteSession();
+      else if (params.id === 'slash') void this.pickSlash();
+      else if (params.id === 'review') void this.addReview();
+      else if (params.id === 'quota') void this.refreshQuota();
+      else if (params.id === 'approvals') void this.refreshApprovals();
+      else if (params.id === 'editor-tab' && this.openEditor) this.openEditor({ agent: this.agent, sessionId: this.sessionId });
+      else if (params.id === 'keepalive') void this.toggleKeepalive();
+      else if (params.id === 'send-queued') void this.sendQueued();
+      else if (typeof params.id === 'string' && params.id.startsWith('image-remove:') && !this.sending) this.removeImage(params.id.slice(13));
+      else if (typeof params.id === 'string' && params.id.startsWith('image-view:')) {
+        const key = params.id.slice(11);
+        if (this.expandedImages.has(key)) this.expandedImages.delete(key); else this.expandedImages.add(key);
+        this.render();
+      }
     }
   }
 }
@@ -430,11 +931,64 @@ export function parser(onMessage) {
   };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const chat = new Chat((method, params) => process.stdout.write(frame({ jsonrpc: '2.0', method, params })));
-  const read = parser(({ method, params }) => {
-    chat.handle(method, params);
-    if (method === 'winc/exit') process.exit(0);
+  const write = message => process.stdout.write(frame({ jsonrpc: '2.0', ...message }));
+  const pendingHost = new Map();
+  const hostRequest = (method, params) => new Promise((resolveHost, reject) => {
+    const id = randomUUID();
+    const timer = setTimeout(() => { pendingHost.delete(id); reject(Error('Winc request timed out.')); }, 120_000);
+    pendingHost.set(id, { resolve: resolveHost, reject, timer });
+    write({ id, method, params });
+  });
+  const chats = new Map();
+  let workspace = null;
+  let pendingEditor = null;
+  const send = (method, params) => write({ method, params });
+  const openEditor = selection => {
+    const current = [...chats.values()].find(chat => chat.page === 'chat-tab');
+    if (current && selection.agent && !current.busy && !current.loading) {
+      if (current.agent !== selection.agent) void current.connect(selection.agent, selection.sessionId);
+      else if (selection.sessionId && current.sessionId !== selection.sessionId) void current.load(selection.sessionId);
+    } else if (!current) pendingEditor = selection;
+    send('winc/openPage', { page: 'chat-tab' });
+  };
+  const read = parser(message => {
+    const { method, params = {}, id, error, result } = message;
+    if (!method && pendingHost.has(id)) {
+      const pending = pendingHost.get(id);
+      pendingHost.delete(id);
+      clearTimeout(pending.timer);
+      if (error) pending.reject(Error(error.message || 'Winc request failed.'));
+      else pending.resolve(result);
+      return;
+    }
+    if (method === 'winc/initialize' || method === 'winc/workspaceChanged') {
+      workspace = method === 'winc/initialize' ? params.workspace : params;
+      pendingEditor = null;
+      for (const chat of chats.values()) chat.workspace(workspace);
+      return;
+    }
+    if (method === 'winc/pageOpened' && [PAGE, 'chat-tab'].includes(params.page)) {
+      if (!chats.has(params.tab)) {
+        const chat = new Chat(send, undefined, hostRequest, params.page, openEditor);
+        chat.workspace(workspace);
+        if (params.page === 'chat-tab' && pendingEditor) {
+          chat.agent = pendingEditor.agent; chat.sessionId = pendingEditor.sessionId; pendingEditor = null;
+        }
+        chats.set(params.tab, chat);
+      }
+      chats.get(params.tab).handle(method, params);
+      return;
+    }
+    if (method === 'winc/exit') {
+      for (const chat of chats.values()) chat.handle(method, params);
+      process.exit(0);
+    }
+    const chat = chats.get(params.tab);
+    if (chat) {
+      chat.handle(method, params);
+      if (method === 'winc/pageClosed') chats.delete(params.tab);
+    }
   });
   process.stdin.on('data', read);
-  process.stdin.on('end', () => { chat.resetConnection(); process.exit(0); });
+  process.stdin.on('end', () => { for (const chat of chats.values()) chat.resetConnection(); process.exit(0); });
 }

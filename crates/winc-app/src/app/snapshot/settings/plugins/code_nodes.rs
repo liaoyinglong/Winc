@@ -614,3 +614,89 @@ fn page_clicks_follow_the_pressed_control_across_updates() {
     }
     delete_for_test(&dir).unwrap();
 }
+
+/// Opt-in mixed clipboard input keeps PNGs as image events and ordinary
+/// files as path events, without replacing the user's existing text.
+#[test]
+fn chat_input_pastes_images_and_plain_file_paths_together() {
+    let (mut app, dir) = page_app("plugin-chat-mixed-paste");
+    let doc = app.editor.active().unwrap().id;
+    render_nodes(
+        &mut app,
+        vec![node(
+            "input",
+            &[
+                ("id", text("chat")),
+                ("images", Json::Bool(true)),
+                ("files", Json::Bool(true)),
+            ],
+        )],
+    );
+    paint(&mut app);
+    app.focus_page_field(doc, "chat".into());
+    app.insert_field_text("Please inspect");
+    let png = dir.join("picture.png");
+    winc_backend::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+    let path = dir.join("short.rs");
+    app.clipboard.copied = Some("clipboard fallback".into());
+    app.clipboard.copied_files = vec![png, path.clone()];
+    app.clipboard.copied_image = None;
+    app.code_fake_sent("acme.a");
+    app.paste();
+    app.wait_page_files("acme.a");
+    let messages = sent_messages(&mut app);
+    let drop = messages
+        .iter()
+        .find(|m| m.get("method") == Some(&text("winc/drop")))
+        .unwrap();
+    let paths = drop
+        .get("params")
+        .unwrap()
+        .get("paths")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0].as_str().unwrap(), path.to_string_lossy());
+    let paste = messages
+        .iter()
+        .find(|m| m.get("method") == Some(&text("winc/paste")))
+        .unwrap();
+    assert_eq!(
+        paste.get("params").unwrap().get("mime"),
+        Some(&text("image/png"))
+    );
+    assert_eq!(
+        app.focused_page_field().unwrap().field.text(),
+        "Please inspect"
+    );
+    // The native file-drop route uses the same explicit grant and path message.
+    paint(&mut app);
+    let target = app
+        .page_drop_rect(doc, "chat")
+        .expect("chat accepts external drops");
+    assert_eq!(
+        app.page_drop_at(target.x + 1.0, target.y + 1.0).unwrap().0,
+        doc
+    );
+    app.queue_page_drop(doc, Arc::from("chat"), &path);
+    app.flush_page_drop();
+    app.wait_page_files("acme.a");
+    let dropped = sent_messages(&mut app)
+        .into_iter()
+        .find(|m| m.get("method") == Some(&text("winc/drop")))
+        .unwrap();
+    assert_eq!(
+        dropped
+            .get("params")
+            .unwrap()
+            .get("paths")
+            .unwrap()
+            .as_array()
+            .unwrap()[0]
+            .as_str()
+            .unwrap(),
+        path.to_string_lossy()
+    );
+    delete_for_test(&dir).unwrap();
+}

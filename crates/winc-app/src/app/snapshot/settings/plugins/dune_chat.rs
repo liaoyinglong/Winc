@@ -11,7 +11,9 @@ fn dune_chat_launcher_and_native_right_panel() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/duneagent-chat");
     let text = std::fs::read_to_string(source.join("plugin.json")).unwrap();
     manifest(&root, id, &text);
-    std::fs::copy(source.join("main.mjs"), root.join(id).join("main.mjs")).unwrap();
+    for file in ["main.mjs", "attachments.mjs", "format.mjs"] {
+        std::fs::copy(source.join(file), root.join(id).join(file)).unwrap();
+    }
     let plugin = Plugin::parse(&text, winc_version::VERSION).unwrap();
     assert!(
         plugin.problems.is_empty(),
@@ -54,25 +56,68 @@ fn dune_chat_launcher_and_native_right_panel() {
     app.relayout();
     paint(&mut app);
     let doc = app.shown_panel_page().expect("native right panel");
-    let fixture =
-        Json::parse(&std::fs::read_to_string(source.join("fixtures/panel.json")).unwrap()).unwrap();
-    app.code_message(
-        id,
-        &notification(
-            "winc/render",
-            Json::object([
-                ("page", super::text("chat")),
-                ("tab", Json::Number(doc.0 as f64)),
-                ("nodes", fixture),
-            ]),
-        ),
-    );
+    let render_fixture = |app: &mut App, doc: winc_editor::DocumentId, page: &str, name: &str| {
+        let fixture = Json::parse(
+            &std::fs::read_to_string(source.join(format!("fixtures/{name}.json"))).unwrap(),
+        )
+        .unwrap();
+        for asset in fixture.get("assets").unwrap().as_array().unwrap() {
+            app.code_message(id, &notification("winc/putImage", asset.clone()));
+        }
+        app.code_message(
+            id,
+            &notification(
+                "winc/render",
+                Json::object([
+                    ("page", super::text(page)),
+                    ("tab", Json::Number(doc.0 as f64)),
+                    ("nodes", fixture.get("nodes").unwrap().clone()),
+                    ("width", super::text("wide")),
+                ]),
+            ),
+        );
+        // Native page images decode asynchronously. Wait for actual preview pixels,
+        // rather than capturing the first-frame placeholder.
+        for asset in fixture.get("assets").unwrap().as_array().unwrap() {
+            let key = asset.get("key").unwrap().as_str().unwrap();
+            assert!(
+                app.page_asset(doc, key).is_some(),
+                "fixture attachment asset"
+            );
+        }
+        if !fixture
+            .get("assets")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty()
+        {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                paint(app);
+                app.poll_page_images();
+                if app.page_image_slots().is_some_and(|slots| slots.values().any(|slot| {
+                    matches!(slot, winc_typeset::ImageSlot::Ready { pixels, .. } if !pixels.is_empty())
+                })) {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "native attachment preview pixels"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    };
+    render_fixture(&mut app, doc, "chat", "panel");
     assert!(matches!(
         app.plugin_page(doc).unwrap().state,
         PageState::Ready(_)
     ));
     assert!(app.layout.plugin_panel.w > 0.0 && app.layout.editor.w > 0.0);
     shoot_if_asked(&mut app, "dune-chat-open");
+    render_fixture(&mut app, doc, "chat", "details");
+    shoot_if_asked(&mut app, "dune-chat-details");
     let open = launcher(&app);
     assert!(
         app.layout
@@ -87,5 +132,18 @@ fn dune_chat_launcher_and_native_right_panel() {
     app.relayout();
     paint(&mut app);
     assert!(app.shown_panel_page().is_none());
+    // A separate editor Chat tab can be opened only by a fresh user gesture.
+    app.code_interacted(id);
+    app.code_message(
+        id,
+        &notification(
+            "winc/openPage",
+            Json::object([("page", super::text("chat-tab"))]),
+        ),
+    );
+    let tab = app.editor.active().unwrap().id;
+    assert_eq!(app.plugin_page(tab).unwrap().page, "chat-tab");
+    render_fixture(&mut app, tab, "chat-tab", "panel");
+    shoot_if_asked(&mut app, "dune-chat-editor-tab");
     delete_for_test(&dir).unwrap();
 }

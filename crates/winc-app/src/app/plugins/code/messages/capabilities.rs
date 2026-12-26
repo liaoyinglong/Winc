@@ -334,7 +334,7 @@ pub(in crate::app::plugins::code) fn capabilities() -> Json {
                 ("progress", "id value text tone"),
                 (
                     "input",
-                    "id label tooltip disabled kind multiline submit placeholder value keys images",
+                    "id label tooltip disabled kind multiline submit placeholder value keys images files",
                 ),
                 ("checkbox", "id label tooltip disabled value toggle"),
                 (
@@ -544,6 +544,7 @@ pub(in crate::app::plugins::code) fn capabilities() -> Json {
                     "title id left.text.path left.text.remote right.text.path right.text.remote",
                 ),
                 ("winc/setColors", "lines"),
+                ("winc/openPage", "page"),
                 ("winc/openFile", "view line column"),
                 ("winc/openFolder", "path remote newWindow"),
                 ("winc/worktreeCreated", "worktree repository branch"),

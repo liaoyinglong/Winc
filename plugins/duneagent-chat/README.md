@@ -1,67 +1,92 @@
-# Dune Chat for Winc (prototype)
+# Dune Chat for Winc
 
-This fork includes a small, first-party Dune adapter using Winc's native code-page
-renderer. There is no embedded browser or second ACP implementation. The resident
-`duneagent` daemon from [vscode-chat](https://github.com/liaoyinglong/vscode-chat)
-still owns the ACP/Pi processes, models, persisted sessions and stream events.
+A first-party adapter in this Winc fork, using the existing CPUI native page
+renderer. It connects directly to the local [vscode-chat](https://github.com/liaoyinglong/vscode-chat)
+`duneagent` WebSocket daemon. No WebView, second ACP implementation, or agent
+process spawned by Winc.
 
 ## Try it
 
-1. Install Node.js 22+ (native WebSocket support) and the existing `duneagent` CLI.
-2. Build the Winc fork with `cargo build --locked -p winc -p winc-pty`.
-3. In Winc, Settings → Plugins → Add Plugin → Folder, select this
-   `plugins/duneagent-chat` directory. Enable it and approve its Node process.
-   Use the installed folder, or install a newer copy when updating.
-4. Start the existing daemon (`duneagent daemon start`) and open a local project.
-5. Click the persistent **Chat** text button at the right of the editor tab row
-   (or Control+Alt+I). Click it again to hide the native right-hand panel.
-   Drag the divider to resize. Choose Antigravity or Pi, create/select a session,
-   type and send a prompt, or use Stop while an agent is working.
+1. Install Node.js 22+ and your existing `duneagent` CLI.
+2. Build the Winc fork: `cargo build --locked -p winc -p winc-pty`.
+3. In Winc Settings → Plugins → Add Plugin → Folder, choose this
+   `plugins/duneagent-chat` directory, enable the plugin and approve its Node
+   process and workspace-file access (for explicit file reveal/review context).
+4. Start the shared daemon with `duneagent daemon start`, and open a local project.
+5. Click **Chat** in the top-right corner, or Control+Alt+I. Drag its divider to
+   resize. Use Open tab for a second native chat editor view; the panel and tab
+   have independent local view state and subscribe to daemon-owned sessions.
 
-The adapter reads the daemon's existing local state file
-`${DUNEAGENT_HOME:-~/.config/duneagent}/daemon.json` (where `DUNEAGENT_HOME` is
-optional). It only accepts loopback connections and never prints the credential.
-It does not start or stop the shared daemon, change its config, copy session files,
-or automatically resend prompts after reconnect. Remote/SSH workspaces are
-intentionally unsupported until the correct remote daemon routing is designed.
-Each window keeps its workspace and selected session separate.
+Reinstall the updated local plugin folder when updating the fork.
 
-## Scope
+## Attachment UX
 
-- Initial native panel with labeled launcher, backend and session pickers,
-  markdown messages, streaming text, tool status summaries, text composer,
-  send, stop, reconnect, and existing persisted session history.
-- Same daemon wire protocol used by VS Code Chat (`workspace/init`,
-  `sessions/create`, `sessions/load`, `prompt/send`, `prompt/cancel`,
-  `subscribe`, and broadcasts).
-- Existing Winc panel placement, theme, resize, and keyboard focus. The
-  launcher also works in projects with no document open. If the editor is too
-  narrow for both panels, the existing panel layout waits until it fits.
-- No automatic plugin installation yet; the plugin is bundled in this repository
-  as a versioned source adapter, and installed via Winc's local plugin UI.
-- First version intentionally omits rich tool details, approval UI, images,
-  slash commands, model/effort selection, pinned composer/scroll-to-end,
-  custom narrow-window drawer, and cross-window session focus. These can be
-  added incrementally without changing the existing daemon protocol.
-- The existing daemon decides how agent tools and approvals are handled; this
-  prototype does not add any automatic approval behavior.
+- **Paste an image** directly into the composer. It becomes a removable thumbnail
+  and an inline `[#imageN]` token; the RPC sends an actual image ContentBlock
+  with base64 image data and MIME type, not a filesystem path.
+- **Drop files** from Finder/Explorer into the transcript or composer, or choose
+  multiple items with + Attach. PNG/JPEG/GIF/WebP become image attachments;
+  ordinary files and folders insert their actual local path into the prompt.
+- **Paste copied files**: an opt-in native input capability sends non-image paths
+  as drop events and images separately. A mixed clipboard selection preserves
+  both, without turning a file into clipboard display text. Plain text paste still
+  works normally.
+- Preview/remove images before sending; deleting their token also removes the
+  corresponding payload. The daemon stores its usual image tokens and persisted
+  thumbnails. No automatic file-content upload for ordinary paths.
+- The prototype has explicit safety/memory bounds: 2.8 MB per image, at most
+  eight images and 12 MB total per prompt. Unsupported image formats remain
+  path references or display an error. Oversized images are rejected clearly.
+
+The UI uses the daemon's existing protocol and native Winc APIs:
+
+| Capability | Winc implementation |
+|---|---|
+| Agent and model/reasoning | Pi and Antigravity, daemon-advertised model and thinking options via `config/setOption` |
+| Session history | Current backend picker, searchable cross-backend history, sync, create/load/delete with explicit confirmation, history references |
+| Messages | Streaming text and native Markdown, bounded long-message expansion; thinking and grouped tool calls are collapsible |
+| Tool details | Structured input/output, raw JSON, user-triggered native read-only diff, file-location reveal |
+| Composer | Fixed bottom composer with independently scrolling transcript anchored at end; image/file inputs, slash skill suggestions, picker, selected-code review notes |
+| Prompt control | Send, stop, explicit queued messages, remove/resume queue; no automatic resend on reconnect, workspace change or error |
+| Telemetry | Context usage, in/out/cache tokens, speed/time/cost when available, quota refresh and workspace keep-alive pause/resume |
+| Approvals | Explicitly load current workspace's personal-agent project dispatch approvals; confirm approve/reject, never force a conflict or act on another workspace |
+| Native placement | Right sidebar with stable launcher and native editor Chat tab; separate view/session subscriptions |
+
+The adapter reads `${DUNEAGENT_HOME:-~/.config/duneagent}/daemon.json`. It accepts
+only local-loopback daemon URLs, never logs the token, does not launch/stop the
+shared daemon or change its global configuration, and never automatically resends
+prompts on connection loss. Each project window keeps its own workspace and view
+state. SSH remote folders are intentionally not routed to the local daemon.
+
+## Remaining differences from VS Code
+
+This is a native port, not a copy of the VS Code webview. The Winc selection-based
+review action is an alternative to VS Code's editor gutter comment controller;
+there is no identical inline comment gutter UI. File references are native local
+paths/file picker instead of the VS Code-specific @ autocomplete overlay. Only
+project dispatch approvals for the current workspace are shown; the daemon
+currently resolves generic ACP `session/request_permission` internally, so
+there is no interactive ACP permission event to display without a daemon
+protocol change. Full personal-agent dashboard/tasks/memories, drag of browser
+URLs, custom narrow-window drawer, and automatic plugin installation are not
+included. The existing native panel stays hidden if the editor cannot fit both
+minimum widths.
 
 ## Verification
 
 ```sh
 node --test plugins/duneagent-chat/main.test.mjs
 WINC_SNAPSHOT_DIR=/tmp/winc-chat-snapshots cargo test --locked -p winc-app --lib dune_chat_launcher_and_native_right_panel
+cargo test --locked -p winc-app --lib chat_input_pastes_images_and_plain_file_paths_together
 ```
 
-The Node test includes an actual loopback WebSocket handshake against a mock
-daemon. The Winc snapshot test uses the real CPUI native renderer and a
-deterministic sample transcript generated by the adapter (not a live agent
-response). It tests the launcher, panel open/close, and rendered page.
-
-## Native UI previews
-
-Both captures use Winc's own CPUI offscreen renderer. The conversation is
-deterministic fixture data, not a live daemon response.
+Tests include actual loopback WebSocket framing against a mock daemon, real ACP
+image blocks, mixed attachment handling, model/reasoning, tool details and
+native diff dispatch, queue, approvals and review context. Winc snapshots use
+the real CPUI renderer and actual native interaction paths with deterministic
+fixture conversations; they are not live agent replies.
 
 - [Chat panel closed](../../docs/dune-chat/dune-chat-closed.png)
-- [Chat panel open](../../docs/dune-chat/dune-chat-open.png)
+- [Chat panel open with attachment](../../docs/dune-chat/dune-chat-open.png)
+- [Expanded thinking/tool details](../../docs/dune-chat/dune-chat-details.png)
+- [Chat editor tab](../../docs/dune-chat/dune-chat-editor-tab.png)

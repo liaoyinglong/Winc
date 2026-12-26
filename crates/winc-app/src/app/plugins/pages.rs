@@ -586,6 +586,17 @@ impl PluginPage {
         }
     }
 
+    /// 图片输入框可选择接收剪贴板中非图片文件的路径。
+    pub(super) fn accepts_pasted_paths(&self, id: &str) -> bool {
+        let PageState::Ready(tree) = &self.state else {
+            return false;
+        };
+        matches!(
+            tree.visible(id, &self.view).map(|node| &node.kind),
+            Some(NodeKind::Input { images: true, files: true, caption, .. }) if !caption.disabled
+        )
+    }
+
     /// 键盘焦点所在的输入框是否声明了按键 `name`，由插件自行处理。
     pub(crate) fn declares_key(&self, name: &str) -> bool {
         let (PageState::Ready(tree), Some(focus)) = (&self.state, self.focus.as_deref()) else {
