@@ -39,7 +39,7 @@ impl ReviewLine {
             let Json::Number(n) = *value.get(key)? else {
                 return None;
             };
-            (n >= 0.0 && n <= messages::MAX_INTEGER && n.fract() == 0.0).then_some(n as u64)
+            ((0.0..=messages::MAX_INTEGER).contains(&n) && n.fract() == 0.0).then_some(n as u64)
         };
         let side = match value.get("side")?.as_str()? {
             "editor" => None,
