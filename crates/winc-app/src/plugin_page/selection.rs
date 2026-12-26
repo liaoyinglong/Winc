@@ -32,7 +32,12 @@ impl PageRow {
             )
         };
         match &self.kind {
-            RowKind::Text(lines) | RowKind::Muted(lines) => {
+            RowKind::Text(lines) | RowKind::Muted(lines) | RowKind::Metadata(lines) => {
+                let size = if matches!(self.kind, RowKind::Metadata(_)) {
+                    metadata_size(size)
+                } else {
+                    size
+                };
                 let i = index(0.0, text_line(size), lines.len())?;
                 let (start, text) = lines.iter().nth(i)?;
                 Some(start + caret(Font::ui(size), text, 0.0)?)
@@ -289,6 +294,17 @@ impl PageLayout {
         mut route: Option<&mut Vec<usize>>,
         strict: bool,
     ) -> Option<PagePoint> {
+        // Inline headers contain only buttons; text scrolling beneath
+        // the title row must not be selectable through that row.
+        let area = if self.key.inline_header_width.is_some() {
+            let top = area.y + winc_theme::TOP_BAR;
+            if mouse.1 < top && route.as_ref().is_none_or(|path| path.is_empty()) {
+                return None;
+            }
+            Rect::new(area.x, top, area.w, (area.bottom() - top).max(0.0))
+        } else {
+            area
+        };
         let (left, origin, scale) = self.placement;
         let top = origin - (page.scroll.clamp(0.0, self.max_scroll) * scale).round() / scale;
         let index = if let Some(&i) = route.as_ref().and_then(|r| r.first()) {

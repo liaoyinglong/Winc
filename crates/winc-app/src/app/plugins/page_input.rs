@@ -22,7 +22,6 @@ use super::pages::controls::Widget;
 use super::pages::{PageAction, PageEvent, PageState, Reveal, text_mark};
 use super::*;
 use crate::app::input::keyboard::is_modifier;
-use crate::plugin_page::page_pad;
 
 /// 页面上命中范围的种类。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -642,7 +641,7 @@ impl App {
             && layout.key.view == page.view.revision
             && matches!(&page.state, PageState::Ready(tree) if tree.revision == layout.key.revision)
         {
-            let pad = page_pad(page);
+            let pad = layout.viewport.1;
             layout.reveal(page, key, None, (area.h, pad));
         } else {
             page.view.reveal = Some(Reveal::Node(key.to_owned()));

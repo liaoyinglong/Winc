@@ -68,6 +68,7 @@ impl NodeKind {
             Self::Heading(s)
             | Self::Text(s)
             | Self::Muted(s)
+            | Self::Metadata(s)
             | Self::Link { text: s, .. }
             | Self::Progress { text: s, .. } => s.capacity(),
             Self::Code { text, language } => text.capacity() + language.capacity(),

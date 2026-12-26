@@ -57,12 +57,18 @@ impl Flow<'_> {
         if typeset.blocks.is_empty() {
             return 0.0;
         }
+        let size = if typeset.reading {
+            super::reading_size(self.size)
+        } else {
+            self.size
+        };
         let empty = Default::default();
         let toggled = self.view.toggled.get(&hash).unwrap_or(&empty);
         let section = memo_key(|hasher| {
             (
                 hash,
                 width.to_bits(),
+                size.to_bits(),
                 toggled.iter().fold(0u64, |a, b| a ^ b),
             )
                 .hash(hasher);
@@ -92,7 +98,7 @@ impl Flow<'_> {
             repeats: typeset.repeats.get(start..end).unwrap_or_default(),
             images: &typeset.images,
             width,
-            size: self.size,
+            size,
             toggled,
         };
         if start < end {
@@ -136,7 +142,7 @@ impl Flow<'_> {
         let mut top = y;
         let mut below: Option<f32> = None;
         for (block, row) in typeset.blocks.iter().zip(cache.iter()) {
-            let (before, after) = margins(block, self.size, false);
+            let (before, after) = margins(block, size, false);
             if let Some(below) = below {
                 top += below.max(before);
             }

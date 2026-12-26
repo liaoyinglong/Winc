@@ -610,6 +610,7 @@ fn render(params: &Json, icons: &PageIcons) -> Result<Inbound, Reason> {
         return Err(bad("nodes"));
     }
     tree.wide = params.get("width").and_then(Json::as_str) == Some("wide");
+    tree.inline_header = params.get("inlineHeader").and_then(Json::as_bool) == Some(true);
     Ok(Inbound::Render {
         page: page.to_owned(),
         tab,

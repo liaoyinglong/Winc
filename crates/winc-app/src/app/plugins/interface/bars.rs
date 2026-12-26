@@ -350,14 +350,31 @@ impl App {
             .map(|button| button.index)
     }
 
+    /// Host launcher geometry is shared with the inline page-header layout.
+    /// This is computed from current geometry, not last frame's hit rectangles.
+    pub(in crate::app) fn panel_header_button_rect(&self) -> Option<(Rect, usize)> {
+        let index = self.panel_header_button()?;
+        let button = self
+            .visible_plugin_buttons(ButtonLocation::TabBar)
+            .iter()
+            .find(|button| button.index == index)?;
+        let card = self.layout.plugin_panel;
+        let controls = self.layout.controls;
+        let mut right = card.right().min(self.layout.window.right()) - TAB_GAP;
+        if controls.w > 0.0 && controls.x >= card.x {
+            right = right.min(controls.x - TAB_GAP);
+        }
+        let y = card.y + (winc_theme::TOP_BAR - BUTTON) / 2.0;
+        let rect = Rect::new(right - button.width, y, button.width, BUTTON);
+        (rect.x >= card.x).then_some((rect, index))
+    }
+
     pub(in crate::app) fn place_plugin_buttons(&mut self) {
         if self.showing_background_pane() {
             return;
         }
         let panel_button = self.panel_header_button();
-        let card = self.layout.plugin_panel;
-        let controls = self.layout.controls;
-        let window_right = self.layout.window.right();
+        let header = self.panel_header_button_rect();
         let Some(plugins) = &mut self.plugins else {
             return;
         };
@@ -365,19 +382,8 @@ impl App {
         let area = &mut self.layout.tabs;
         let reserve = BUTTON * 3.0;
         ui.tab_rects.clear();
-        if let Some(button) = ui.buttons[ButtonLocation::TabBar as usize]
-            .iter()
-            .find(|button| Some(button.index) == panel_button)
-        {
-            let mut right = card.right().min(window_right) - TAB_GAP;
-            if controls.w > 0.0 && controls.x >= card.x {
-                right = right.min(controls.x - TAB_GAP);
-            }
-            let y = card.y + (winc_theme::TOP_BAR - BUTTON) / 2.0;
-            let rect = Rect::new(right - button.width, y, button.width, BUTTON);
-            if rect.x >= card.x {
-                ui.tab_rects.push((rect, button.index));
-            }
+        if let Some(header) = header {
+            ui.tab_rects.push(header);
         }
         for button in &ui.buttons[ButtonLocation::TabBar as usize] {
             if Some(button.index) == panel_button {

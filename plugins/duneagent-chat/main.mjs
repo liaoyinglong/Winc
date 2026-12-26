@@ -376,10 +376,10 @@ export class Chat {
         type: 'box', direction: 'row', gap: 8, children: [
           this.imageNode(image, this.expandedImages.has(key) ? 300 : (editable ? 88 : 128)),
           { type: 'box', gap: 4, children: [
-            { type: 'text', text: cap(image.token || image.name || 'Image', 80) },
+            { type: 'text', text: cap(image.token || image.name || 'Image', 80), role: 'metadata' },
             { type: 'box', direction: 'row', gap: 4, children: [
-              { type: 'button', id: `image-view:${key}`, text: this.expandedImages.has(key) ? 'Shrink' : 'Preview', icon: 'winc:preview', compact: true, tooltip: this.expandedImages.has(key) ? 'Shrink' : 'Preview' },
-              ...(editable ? [{ type: 'button', id: `image-remove:${image.token}`, text: 'Remove', icon: 'winc:delete', compact: true, tooltip: 'Remove attachment' }] : []),
+              { type: 'button', id: `image-view:${key}`, text: this.expandedImages.has(key) ? 'Shrink' : 'Preview', icon: 'winc:preview', compact: true, quiet: true, tooltip: this.expandedImages.has(key) ? 'Shrink' : 'Preview' },
+              ...(editable ? [{ type: 'button', id: `image-remove:${image.token}`, text: 'Remove', icon: 'winc:delete', compact: true, quiet: true, tooltip: 'Remove attachment' }] : []),
             ] },
           ] },
         ],
@@ -770,10 +770,13 @@ export class Chat {
   nodes() {
     this.actions.clear();
     const button = (id, text, primary = false, disabled = false) => ({ type: 'button', id, text, primary, disabled });
-    const txt = (text, muted = false) => ({ type: 'text', text, muted });
+    const txt = (text, muted = false) => ({ type: 'text', text, muted, ...(muted ? { role: 'metadata' } : {}) });
+    const reading = source => ({ type: 'markdown', role: 'reading', source });
     const row = children => ({ type: 'box', direction: 'row', gap: 6, children });
     const bind = (id, label, fn, disabled = false) => button(this.action(id, fn), label, false, disabled);
-    const icon = (id, name, tooltip, primary = false, disabled = false) => ({ ...button(id, tooltip, primary, disabled), icon: 'winc:' + name, compact: true, tooltip });
+    const disclosure = (id, label, fn) => ({ ...bind(id, label, fn), quiet: true, tooltip: label });
+    const icon = (id, name, tooltip, primary = false, disabled = false) => ({ ...button(id, tooltip, primary, disabled), icon: 'winc:' + name, compact: true, quiet: !primary, tooltip });
+    const picker = (id, label, tooltip, disabled = false) => ({ ...button(id, label, false, disabled), fill: true, quiet: true, tooltip });
     const nodes = [];
     if (!this.cwd) { nodes.push({ type: 'heading', text: 'Dune Chat' }, txt('Open a local project folder to chat.', true)); return nodes; }
     if (this.status !== 'connected') {
@@ -790,11 +793,11 @@ export class Chat {
     const usageText = this.usage?.contextWindow > 0 ? `Context ${Math.round(this.usage.usedTokens / this.usage.contextWindow * 100)}%` : '';
     // One unobtrusive header row. No always-open settings or session controls.
     nodes.push(row([
-      { ...button('session-menu', short(title, 20) + ' ▾', false, locked), tooltip: title + ' · Switch session' },
+      picker('session-menu', '▾ ' + short(title, 240), title + ' · Switch session', locked),
       icon('new', 'add', 'New chat', false, locked),
       icon('history', 'history', 'Session history', false, locked),
       icon('more', 'settings', 'Chat actions' + (usageText ? ' · ' + usageText : '')),
-    ]), { type: 'separator' });
+    ]));
     const transcript = [];
     if (this.approvalLoaded && this.expanded.has('approvals')) {
       transcript.push(row([bind('hide-approvals', '‹ Back to chat', () => this.toggle('approvals')), button('approvals', 'Refresh')]));
@@ -824,26 +827,26 @@ export class Chat {
         if (turn.thought && turn.toolCalls?.length && !this.expanded.has(thoughtId) && !this.expanded.has(toolsId)) {
           const running = turn.toolCalls.some(t => t.status === 'in_progress' || t.status === 'pending');
           message.push(row([
-            bind(thoughtId, '▸ Thinking', () => this.toggle(thoughtId)),
-            bind(toolsId, `▸ ${running ? 'Running' : 'Used'} ${turn.toolCalls.length} tool${turn.toolCalls.length === 1 ? '' : 's'}`, () => this.toggle(toolsId)),
+            disclosure(thoughtId, '▸ Thinking', () => this.toggle(thoughtId)),
+            disclosure(toolsId, `▸ ${running ? 'Running' : 'Used'} ${turn.toolCalls.length} tool${turn.toolCalls.length === 1 ? '' : 's'}`, () => this.toggle(toolsId)),
           ]));
         } else {
           if (turn.thought) {
             const id = thoughtId;
-            message.push(bind(id, this.expanded.has(id) ? '▾ Thinking' : '▸ Thinking', () => this.toggle(id)));
+            message.push(disclosure(id, this.expanded.has(id) ? '▾ Thinking' : '▸ Thinking', () => this.toggle(id)));
             if (this.expanded.has(id)) message.push({ type: 'markdown', source: bounded(turn.thought, 32000) });
           }
           if (turn.toolCalls?.length) {
             const group = toolsId;
             const running = turn.toolCalls.some(t => t.status === 'in_progress' || t.status === 'pending');
-            message.push(bind(group, `${this.expanded.has(group) ? '▾' : '▸'} ${running ? 'Running' : 'Used'} ${turn.toolCalls.length} tool${turn.toolCalls.length === 1 ? '' : 's'}`, () => this.toggle(group)));
+            message.push(disclosure(group, `${this.expanded.has(group) ? '▾' : '▸'} ${running ? 'Running' : 'Used'} ${turn.toolCalls.length} tool${turn.toolCalls.length === 1 ? '' : 's'}`, () => this.toggle(group)));
             if (this.expanded.has(group)) {
               for (const tool of turn.toolCalls.slice(-20)) {
                 const id = `tool:${stableId(turnKey, tool.toolCallId)}`;
-                message.push(bind(id, `${this.expanded.has(id) ? '▾' : '▸'} ${cap(tool.title || 'Tool', 160)} · ${tool.status || 'unknown'}`, () => this.toggle(id)));
+                message.push(disclosure(id, `${this.expanded.has(id) ? '▾' : '▸'} ${cap(tool.title || 'Tool', 160)} · ${tool.status || 'unknown'}`, () => this.toggle(id)));
                 if (!this.expanded.has(id)) continue;
                 const raw = `raw:${id}`;
-                message.push(bind(raw, this.expanded.has(raw) ? 'Structured view' : 'Raw JSON', () => this.toggle(raw)));
+                message.push(disclosure(raw, this.expanded.has(raw) ? 'Structured view' : 'Raw JSON', () => this.toggle(raw)));
                 if (this.expanded.has(raw)) message.push({ type: 'code', language: 'json', text: bounded(pretty(tool), 40000) });
                 else {
                   if (tool.rawInput !== undefined) message.push(txt('Input', true), { type: 'code', language: 'json', text: bounded(pretty(tool.rawInput), 18000) });
@@ -860,7 +863,7 @@ export class Chat {
         }
         if (turn.text) {
           const id = `message:${turnKey}`;
-          message.push({ type: 'markdown', source: bounded(turn.text, this.expanded.has(id) ? 100000 : 24000) });
+          message.push(reading(bounded(turn.text, this.expanded.has(id) ? 100000 : 24000)));
           if (turn.text.length > 24000) message.push(bind(id, this.expanded.has(id) ? 'Collapse long message' : 'Expand long message', () => this.toggle(id)));
         }
         const stored = (turn.images ?? []).map(fromStoredImage).filter(Boolean);
@@ -868,11 +871,11 @@ export class Chat {
         else if (turn.imagesPending) message.push(txt('Attachment preview pending session sync.', true));
         if (turn.error) message.push(txt(cap(turn.error, 500)));
         if (turn.stopReason && turn.stopReason !== 'end_turn') message.push(txt(`Stopped: ${turn.stopReason}`, true));
-        transcript.push({ type: 'box', gap: 5, ...(turn.role === 'user' ? { style: 'card' } : {}), children: message });
+        transcript.push({ type: 'box', gap: 6, ...(turn.role === 'user' ? { style: 'card' } : {}), children: message });
       }
       if (this.busy) transcript.push(txt('Working…', true));
     }
-    nodes.push({ type: 'box', id: 'transcript', grow: true, anchor: 'end', drop: true, ...(!this.turns.length && !this.busy && !this.expanded.has('approvals') ? { align: 'center' } : {}), children: transcript });
+    nodes.push({ type: 'box', id: 'transcript', grow: true, anchor: 'end', gap: 16, drop: true, ...(!this.turns.length && !this.busy && !this.expanded.has('approvals') ? { align: 'center' } : {}), children: transcript });
     if (this.error) nodes.push({ type: 'box', maxHeight: 60, children: [txt(this.error)] });
     if (this.queue.length) nodes.push(row([
       button('queue-menu', `${this.queue.length} queued${this.queuePaused ? ' · paused' : ''} ▾`, false, this.sending),
@@ -893,13 +896,13 @@ export class Chat {
     const agentName = AGENT_NAMES[AGENTS.indexOf(this.agent)] || 'Agent';
     const modelName = model.availableModels?.find(m => m.value === model.modelId)?.name || model.modelName || model.modelId || 'Model';
     const effortName = model.availableEfforts?.find(e => e.value === model.effortId)?.name || model.effortId || '';
-    const modelLabel = (this.agent === 'agy' ? 'AGY' : agentName) + ' · ' + short(modelName, 13) + (!this.busy && effortName ? ' · ' + short(effortName, 6) : '');
+    const modelLabel = (this.agent === 'agy' ? 'AGY' : agentName) + ' · ' + short(modelName, 160) + (effortName ? ' · ' + short(effortName, 60) : '');
     nodes.push({ type: 'box', id: 'attachment-drop', drop: true, style: 'card', gap: 6, children: [
       ...(this.images.length ? [{ type: 'box', id: 'attachment-tray', maxHeight: 110, children: this.imageRows(this.images, true) }] : []),
       { type: 'input', id: `prompt-${this.inputVersion}`, multiline: true, images: true, files: true, submit: 'enter', placeholder: 'Ask anything…', value: this.draft, disabled: this.sending },
       row([
         icon('attach', 'add', 'Attach files or images', false, this.sending),
-        { ...button('model-menu', modelLabel + ' ▾', false, locked), tooltip: agentName + ' · ' + modelName + (effortName ? ' · ' + effortName : '') + ' · Choose agent, model or reasoning' },
+        picker('model-menu', '▾ ' + modelLabel, agentName + ' · ' + modelName + (effortName ? ' · ' + effortName : '') + ' · Choose agent, model or reasoning', locked),
         ...(this.busy ? [icon('stop', 'stop', 'Stop generation', true, !this.sessionId), icon('send', 'send', 'Queue prompt', false, this.loading || this.sending)] : [icon('send', 'send', 'Send prompt', true, this.loading || this.sending)]),
       ]),
       ...(this.attaching ? [txt('Preparing attachments…', true)] : []),
@@ -914,7 +917,7 @@ export class Chat {
     for (const [key, image] of this.nextAssets) {
       if (!this.assets.has(key)) this.sendPage('winc/putImage', { key, mime: image.mimeType, data: image.data });
     }
-    this.emit('winc/render', { nodes, width: 'wide' });
+    this.emit('winc/render', { nodes, width: 'normal', inlineHeader: this.page === PAGE });
     for (const key of this.assets) if (!this.nextAssets.has(key)) this.sendPage('winc/putImage', { key, data: null });
     this.assets = new Set(this.nextAssets.keys());
   }

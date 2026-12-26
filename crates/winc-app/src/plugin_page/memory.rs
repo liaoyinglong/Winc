@@ -72,6 +72,7 @@ impl PageRow {
         128 + match &self.kind {
             RowKind::Text(lines)
             | RowKind::Muted(lines)
+            | RowKind::Metadata(lines)
             | RowKind::Heading(lines)
             | RowKind::Link { lines, .. }
             | RowKind::Progress { caption: lines, .. } => lines.bytes(),
@@ -292,6 +293,7 @@ mod tests {
             key: LayoutKey {
                 revision: 1,
                 width: 400.0,
+                inline_header_width: None,
                 font: [14.0, 14.0],
                 images: 0,
                 theme: 0,
