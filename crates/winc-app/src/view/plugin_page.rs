@@ -76,6 +76,14 @@ pub(in crate::view) fn draw_plugin_panel(app: &mut App, frame: &mut Frame<'_>) {
     }
     frame.surface(card, app.palette.editor_bg);
     let area = app.panel_page_area();
+    if area.y > card.y {
+        crate::view::bar_buttons::draw_placed_buttons(
+            app,
+            frame,
+            winc_config::plugin::ButtonLocation::TabBar,
+            Rect::new(card.x, card.y, card.w, area.y - card.y),
+        );
+    }
     if let Some(doc) = app.shown_panel_page() {
         draw_panel(app, frame, doc, area);
     }

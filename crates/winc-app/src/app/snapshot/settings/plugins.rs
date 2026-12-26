@@ -11,6 +11,7 @@ mod commands;
 mod community;
 mod confirm;
 mod docs;
+mod dune_chat;
 mod editor_defaults;
 mod file_pages;
 mod git;

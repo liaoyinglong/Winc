@@ -198,9 +198,12 @@ impl App {
                     .enumerate()
                     .filter_map(|(index, button)| {
                         let entry = &button.entry;
-                        // 侧栏的按钮在没有打开文档时也显示。
+                        // 侧栏和工作区面板的入口不依赖当前文档（例如新打开项目时的 Chat）。
                         let sidebar = bar == ButtonLocation::Sidebar as usize;
-                        if context.doc.is_none() && !sidebar
+                        let panel = bar == ButtonLocation::TabBar as usize
+                            && matches!(&entry.target, Target::Code(code::CodeTarget::Page { plugin, page })
+                                if self.code_page_in_panel(plugin, page));
+                        if context.doc.is_none() && !sidebar && !panel
                             || self.plugin_entry_hidden(entry, &input, at).is_some()
                         {
                             return None;
@@ -329,10 +332,32 @@ impl App {
         }
     }
 
+    /// 右侧面板所显示页面的标签栏入口：面板展开时把它放到面板标题行，避免随编辑区缩窄而移动。
+    pub(in crate::app) fn panel_header_button(&self) -> Option<usize> {
+        let page = self.plugin_page(self.shown_panel_page()?)?;
+        let all = self.contributions()?;
+        self.visible_plugin_buttons(ButtonLocation::TabBar)
+            .iter()
+            .find(|button| {
+                all.interface.buttons[ButtonLocation::TabBar as usize]
+                    .get(button.index)
+                    .is_some_and(|entry| {
+                        matches!(&entry.entry.target,
+                        Target::Code(code::CodeTarget::Page { plugin, page: name })
+                        if plugin.as_str() == page.plugin && name.as_str() == page.page)
+                    })
+            })
+            .map(|button| button.index)
+    }
+
     pub(in crate::app) fn place_plugin_buttons(&mut self) {
         if self.showing_background_pane() {
             return;
         }
+        let panel_button = self.panel_header_button();
+        let card = self.layout.plugin_panel;
+        let controls = self.layout.controls;
+        let window_right = self.layout.window.right();
         let Some(plugins) = &mut self.plugins else {
             return;
         };
@@ -340,7 +365,24 @@ impl App {
         let area = &mut self.layout.tabs;
         let reserve = BUTTON * 3.0;
         ui.tab_rects.clear();
+        if let Some(button) = ui.buttons[ButtonLocation::TabBar as usize]
+            .iter()
+            .find(|button| Some(button.index) == panel_button)
+        {
+            let mut right = card.right().min(window_right) - TAB_GAP;
+            if controls.w > 0.0 && controls.x >= card.x {
+                right = right.min(controls.x - TAB_GAP);
+            }
+            let y = card.y + (winc_theme::TOP_BAR - BUTTON) / 2.0;
+            let rect = Rect::new(right - button.width, y, button.width, BUTTON);
+            if rect.x >= card.x {
+                ui.tab_rects.push((rect, button.index));
+            }
+        }
         for button in &ui.buttons[ButtonLocation::TabBar as usize] {
+            if Some(button.index) == panel_button {
+                continue;
+            }
             if area.w < button.width + reserve {
                 break;
             }

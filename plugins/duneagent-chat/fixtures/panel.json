@@ -1,0 +1,110 @@
+[
+  {
+    "type": "heading",
+    "text": "Dune Chat"
+  },
+  {
+    "type": "text",
+    "text": "Connected · local duneagent",
+    "muted": true
+  },
+  {
+    "type": "select",
+    "id": "agent",
+    "kind": "buttons",
+    "options": [
+      "Antigravity",
+      "Pi"
+    ],
+    "value": 1,
+    "disabled": false
+  },
+  {
+    "type": "select",
+    "id": "session",
+    "options": [
+      "Select session…",
+      "Explore this project",
+      "Review changes"
+    ],
+    "value": 1,
+    "disabled": false
+  },
+  {
+    "type": "box",
+    "direction": "row",
+    "gap": 8,
+    "children": [
+      {
+        "type": "button",
+        "id": "new",
+        "text": "+ New session",
+        "primary": false,
+        "disabled": false
+      },
+      {
+        "type": "button",
+        "id": "retry",
+        "text": "Reconnect",
+        "primary": false,
+        "disabled": false
+      }
+    ]
+  },
+  {
+    "type": "separator"
+  },
+  {
+    "type": "heading",
+    "text": "You"
+  },
+  {
+    "type": "markdown",
+    "source": "What does this project do?"
+  },
+  {
+    "type": "heading",
+    "text": "Pi"
+  },
+  {
+    "type": "markdown",
+    "source": "This Rust project has a simple entry point that prints a greeting. I can inspect the remaining files or help implement the next feature."
+  },
+  {
+    "type": "text",
+    "text": "completed · List workspace files",
+    "muted": true
+  },
+  {
+    "type": "separator"
+  },
+  {
+    "type": "input",
+    "id": "prompt-0",
+    "multiline": true,
+    "submit": "enter",
+    "placeholder": "Ask Dune…",
+    "value": ""
+  },
+  {
+    "type": "box",
+    "direction": "row",
+    "gap": 8,
+    "children": [
+      {
+        "type": "button",
+        "id": "send",
+        "text": "Send",
+        "primary": true,
+        "disabled": false
+      },
+      {
+        "type": "button",
+        "id": "stop",
+        "text": "Stop",
+        "primary": false,
+        "disabled": true
+      }
+    ]
+  }
+]
