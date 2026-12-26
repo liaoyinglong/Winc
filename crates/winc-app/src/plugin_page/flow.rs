@@ -338,7 +338,7 @@ impl Flow<'_> {
         // Flexible labels have a smaller minimum than arbitrary content. That keeps
         // icon actions in the same row in the narrowest supported panels.
         let minimum = |node: &PageNode| match node.kind {
-            NodeKind::Button { fill: true, .. } => 64.0_f32.min(width),
+            NodeKind::Button { fill: true, .. } => FLEX_BUTTON_MIN.min(width),
             _ => MIN_FILL.min(width),
         };
         // 横排宽度按块内遍历次序保存，嵌套横排使用后续区间。

@@ -73,6 +73,7 @@ fn dune_chat_launcher_and_native_right_panel() {
                     ("tab", Json::Number(doc.0 as f64)),
                     ("nodes", fixture.get("nodes").unwrap().clone()),
                     ("width", fixture.get("width").unwrap().clone()),
+                    ("inlineHeader", fixture.get("inlineHeader").unwrap().clone()),
                 ]),
             ),
         );
@@ -116,6 +117,42 @@ fn dune_chat_launcher_and_native_right_panel() {
     ));
     assert!(app.layout.plugin_panel.w > 0.0 && app.layout.editor.w > 0.0);
     paint(&mut app);
+    let header_rect = |app: &App, key: &str| {
+        app.hits
+            .plugin_page
+            .iter()
+            .find(|(_, hit)| hit.doc == doc && hit.id.as_ref() == key)
+            .unwrap()
+            .0
+    };
+    let check_header = |app: &App| {
+        let toggle = launcher(app);
+        let session = header_rect(app, "session-menu");
+        if app.panel_inline_header_width().is_some() {
+            assert!(
+                (session.y - toggle.y).abs() < 1.0,
+                "toolbar must share the launcher row"
+            );
+            for key in ["session-menu", "new", "history", "more"] {
+                let rect = header_rect(app, key);
+                assert!((rect.y - toggle.y).abs() < 1.0);
+                assert!(rect.right() <= toggle.x, "overlap with the host launcher");
+            }
+        } else {
+            // Window caption controls may take too much space, e.g. when
+            // custom title bars are used on Windows. Never overlap them.
+            assert!(
+                session.y >= toggle.bottom(),
+                "fallback uses the separate header row"
+            );
+        }
+    };
+    check_header(&app);
+    #[cfg(not(target_os = "windows"))]
+    assert!(
+        app.panel_inline_header_width().is_some(),
+        "normal-width header should fit"
+    );
     shoot_if_asked(&mut app, "dune-chat-open");
     let transcript = app
         .page_drop_rect(doc, "transcript")
@@ -138,6 +175,17 @@ fn dune_chat_launcher_and_native_right_panel() {
             .iter()
             .any(|(_, hit)| hit.doc == doc && hit.id.as_ref() == "send"),
         "send control visible"
+    );
+    let session = header_rect(&app, "session-menu");
+    app.code_fake_sent(id);
+    click(
+        &mut app,
+        (session.x + session.w / 2.0, session.y + session.h / 2.0),
+    );
+    assert!(
+        app.code_fake_sent(id)
+            .iter()
+            .any(|s| s.contains("session-menu") && s.contains("winc/click"))
     );
     let model_button = app
         .hits
@@ -223,7 +271,31 @@ fn dune_chat_launcher_and_native_right_panel() {
     let headers: Vec<_> = header.iter().map(|key| control(&app, key)).collect();
     assert!(headers.iter().all(|r| (r.y - headers[0].y).abs() < 1.0));
     assert!(headers.windows(2).all(|pair| pair[0].right() <= pair[1].x));
+    check_header(&app);
+    // Model a platform with caption controls consuming the trailing header.
+    // The actual native host layout decides when the single row cannot fit.
+    let saved_controls = app.layout.controls;
+    let card = app.layout.plugin_panel;
+    app.layout.controls = Rect::new(card.right() - 110.0, card.y, 110.0, winc_theme::TOP_BAR);
+    assert!(app.panel_inline_header_width().is_none());
+    assert_eq!(app.panel_page_area().y, card.y + winc_theme::TOP_BAR);
+    app.layout.controls = saved_controls;
     shoot_if_asked(&mut app, "dune-chat-mixed-narrow");
+    if app.panel_inline_header_width().is_some() {
+        // In a very short viewport the composer may force outer scrolling.
+        // The shared header's buttons still occupy the native launcher row.
+        app.frame.renderer = Some(offscreen(&app, (1280.0, 170.0), SCALE));
+        app.relayout();
+        paint(&mut app);
+        app.plugin_page_mut(doc).unwrap().scroll = 10_000.0;
+        paint(&mut app);
+        assert!(app.plugin_page(doc).unwrap().scroll > 0.0);
+        check_header(&app);
+        app.frame.renderer = Some(offscreen(&app, SIZE, SCALE));
+        app.plugin_page_mut(doc).unwrap().scroll = 0.0;
+        app.relayout();
+        paint(&mut app);
+    }
 
     // Exercise Winc's real composition event handler (simulated IME events,
     // not a platform-specific OS IME). A render with the retained field ID

@@ -157,12 +157,56 @@ impl App {
     /// 面板里页面占据的区域：整张面板卡片，顶栏右端有窗口按钮时去掉按钮所在的一行。
     pub(crate) fn panel_page_area(&self) -> Rect {
         let card = self.layout.plugin_panel;
-        let top = if self.layout.controls.w > 0.0 || self.panel_header_button().is_some() {
+        let top = if self.panel_inline_header_width().is_some() {
+            0.0
+        } else if self.layout.controls.w > 0.0 || self.panel_header_button().is_some() {
             TOP_BAR
         } else {
             0.0
         };
         Rect::new(card.x, card.y + top, card.w, (card.h - top).max(0.0))
+    }
+
+    /// Available width for an opt-in single-row plugin header beside the
+    /// actual native launcher. Only flexible labels and fixed icon controls
+    /// can use it; otherwise retain the separate host title bar.
+    pub(crate) fn panel_inline_header_width(&self) -> Option<f32> {
+        use crate::app::plugins::pages::{NodeKind, PageState};
+        let page = self.plugin_page(self.shown_panel_page()?)?;
+        let PageState::Ready(tree) = &page.state else {
+            return None;
+        };
+        if !tree.inline_header {
+            return None;
+        }
+        let NodeKind::Box {
+            row: true,
+            card: None,
+            max_height: None,
+            grow: false,
+            gap,
+            children,
+            ..
+        } = &tree.roots.iter().next()?.kind
+        else {
+            return None;
+        };
+        if children.len() == 0 {
+            return None;
+        }
+        let minimum = children.iter().try_fold(0.0, |width, node| {
+            let need = match node.kind {
+                NodeKind::Button { compact: true, .. } => winc_theme::BUTTON,
+                NodeKind::Button { fill: true, .. } => crate::plugin_page::FLEX_BUTTON_MIN,
+                _ => return None,
+            };
+            Some(width + need)
+        })? + gap.map_or(8.0, f32::from) * (children.len() - 1) as f32;
+        let (launcher, _) = self.panel_header_button_rect()?;
+        let card = self.layout.plugin_panel;
+        let (left, width) = crate::plugin_page::page_column(card, tree.wide);
+        let room = (launcher.x - winc_theme::TAB_GAP - left).min(width).floor();
+        (room >= minimum).then_some(room)
     }
 
     /// 面板正在显示的页面的标识，面板收起或没有页面时为 `None`。

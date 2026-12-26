@@ -76,16 +76,18 @@ pub(in crate::view) fn draw_plugin_panel(app: &mut App, frame: &mut Frame<'_>) {
     }
     frame.surface(card, app.palette.editor_bg);
     let area = app.panel_page_area();
-    if area.y > card.y {
+    // Draw the page first; the host launcher remains a real tab-bar control
+    // and is never covered by plugin content.
+    if let Some(doc) = app.shown_panel_page() {
+        draw_panel(app, frame, doc, area);
+    }
+    if area.y > card.y || app.panel_inline_header_width().is_some() {
         crate::view::bar_buttons::draw_placed_buttons(
             app,
             frame,
             winc_config::plugin::ButtonLocation::TabBar,
-            Rect::new(card.x, card.y, card.w, area.y - card.y),
+            Rect::new(card.x, card.y, card.w, winc_theme::TOP_BAR),
         );
-    }
-    if let Some(doc) = app.shown_panel_page() {
-        draw_panel(app, frame, doc, area);
     }
 }
 
@@ -153,7 +155,9 @@ fn draw_failed(
     area: Rect,
 ) {
     let (left, width) = page_column(area, false);
-    let pad = app.plugin_page(doc).map_or(0.0, page_pad);
+    let pad = app
+        .plugin_page(doc)
+        .map_or(0.0, |page| page_pad(page, false));
     let message = failure_label(app, frame, doc, message, width);
     let row = Rect::new(left, area.y + pad, width, 20.0);
     ui_text(
@@ -484,6 +488,11 @@ fn draw_ready(app: &mut App, frame: &mut Frame<'_>, doc: DocumentId, area: Rect)
             .plugin_page(doc)
             .is_some_and(|page| page.view.reveal.is_some());
     let (mut room, reserve) = app.preview.pages.field_room(cached.as_mut(), priority);
+    let inline_header_width = if app.shown_panel_page() == Some(doc) {
+        app.panel_inline_header_width()
+    } else {
+        None
+    };
     let Some(page) = app.plugin_page_mut(doc) else {
         return;
     };
@@ -493,7 +502,7 @@ fn draw_ready(app: &mut App, frame: &mut Frame<'_>, doc: DocumentId, area: Rect)
     let (tree, sidebar) = (Arc::clone(tree), page.sidebar || page.section);
     let docked = page.docked();
     let (left, width) = page_column(area, tree.wide);
-    let pad = page_pad(page);
+    let pad = page_pad(page, inline_header_width.is_some());
     let mut bars = cached
         .as_mut()
         .map(|old| std::mem::take(&mut old.bars))
@@ -538,6 +547,7 @@ fn draw_ready(app: &mut App, frame: &mut Frame<'_>, doc: DocumentId, area: Rect)
         revision: tree.revision,
         view: view.revision,
         width,
+        inline_header_width,
         font,
         theme: winc_typeset::memo_key(|hasher| {
             use std::hash::Hash;
@@ -743,7 +753,17 @@ fn draw_ready(app: &mut App, frame: &mut Frame<'_>, doc: DocumentId, area: Rect)
     if primary && !layout.pending {
         app.page_scroll_state(doc, layout.max_scroll - scroll <= area.h, &mut bars);
     }
-    let thumb = bars.show(app, None, area, area, scroll, layout.max_scroll);
+    let body_area = if inline_header_width.is_some() {
+        Rect::new(
+            area.x,
+            area.y + winc_theme::TOP_BAR,
+            area.w,
+            (area.h - winc_theme::TOP_BAR).max(0.0),
+        )
+    } else {
+        area
+    };
+    let thumb = bars.show(app, None, body_area, body_area, scroll, layout.max_scroll);
     // 滚动位置取整到物理像素，触控板的小数位移不使文字逐帧模糊。
     let scroll = (scroll * frame.scale()).round() / frame.scale();
     let top = area.y + pad - scroll;
@@ -788,16 +808,45 @@ fn draw_ready(app: &mut App, frame: &mut Frame<'_>, doc: DocumentId, area: Rect)
         );
     }
     let blocks = layout.display_blocks();
-    let first = blocks.partition_point(|block| top + block.y + block.laid.h <= area.y);
-    for block in &blocks[first..] {
-        let y = top + block.y;
-        if y >= area.bottom() {
-            break;
+    let mut first = blocks.partition_point(|block| top + block.y + block.laid.h <= body_area.y);
+    if inline_header_width.is_some() {
+        // The host launcher is pinned. Keep the shared toolbar pinned as
+        // well even if the whole page needs scrolling in a short window.
+        if let Some(header) = blocks.first() {
+            let y = area.y + pad;
+            let band = Rect::new(area.x, area.y, area.w, winc_theme::TOP_BAR.min(area.h));
+            paint.area = band;
+            paint.ring = band;
+            frame.within(band, |frame| {
+                header.laid.visible(band.y - y, band.bottom() - y, |row| {
+                    draw_row(app, frame, &mut paint, row, y + row.y, &header.laid.images);
+                });
+            });
         }
-        block.laid.visible(area.y - y, area.bottom() - y, |row| {
-            draw_row(app, frame, &mut paint, row, y + row.y, &block.laid.images);
-        });
+        first = first.max(1).min(blocks.len());
     }
+    paint.area = body_area;
+    paint.ring = body_area;
+    let mut draw_body = |frame: &mut Frame<'_>| {
+        for block in &blocks[first..] {
+            let y = top + block.y;
+            if y >= body_area.bottom() {
+                break;
+            }
+            block
+                .laid
+                .visible(body_area.y - y, body_area.bottom() - y, |row| {
+                    draw_row(app, frame, &mut paint, row, y + row.y, &block.laid.images);
+                });
+        }
+    };
+    if inline_header_width.is_some() {
+        frame.within(body_area, draw_body);
+    } else {
+        draw_body(frame);
+    }
+    paint.area = area;
+    paint.ring = area;
     if let Some((thumb, look)) = thumb {
         draw_thumb(frame, &app.palette, thumb, look);
     }

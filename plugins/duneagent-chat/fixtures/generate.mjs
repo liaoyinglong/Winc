@@ -34,7 +34,7 @@ const fixture = async (name, configure) => {
   chat.sendPage = (method, data) => { if (method === 'winc/render') page = data; };
   chat.render();
   const assets = Array.from(chat.nextAssets, ([key, image]) => ({ key, mime: image.mimeType, data: image.data }));
-  await writeFile(new URL(name + '.json', import.meta.url), JSON.stringify({ nodes: page.nodes, width: page.width, assets }, null, 2) + '\n');
+  await writeFile(new URL(name + '.json', import.meta.url), JSON.stringify({ nodes: page.nodes, width: page.width, inlineHeader: page.inlineHeader, assets }, null, 2) + '\n');
 };
 const withAttachment = chat => {
   chat.draft = 'Use this reference: /sample-project/short.rs';

@@ -61,6 +61,8 @@ const TEXT_LEADING: f32 = 1.55;
 const HEADING_LEADING: f32 = 1.4;
 /// 按钮的高度（逻辑像素）。
 pub(crate) const BUTTON_H: f32 = 28.0;
+/// Minimum width of an explicitly flexible button, also used to fit title-bar rows.
+pub(crate) const FLEX_BUTTON_MIN: f32 = 64.0;
 /// Horizontal inset for quiet actions; hit height stays unchanged.
 pub(crate) const QUIET_BUTTON_PAD: f32 = 6.0;
 /// 标签条和折叠面板标题的高度（逻辑像素）。
@@ -537,6 +539,8 @@ pub(crate) struct LayoutKey {
     pub view: u64,
     /// 正文列的宽度（逻辑像素）。
     pub width: f32,
+    /// Width of the first row when it shares the native panel header.
+    pub inline_header_width: Option<f32>,
     /// 字体参数。
     pub font: PageFont,
     /// 配色的标识：排版引擎把颜色算进了排版结果，换配色时随之重排。
@@ -694,9 +698,11 @@ pub(crate) fn page_column(area: Rect, wide: bool) -> (f32, f32) {
 
 /// 返回页面 `page` 的内容上下的留白（逻辑像素），随页面所在的位置取值。侧栏视图和收缩栏的内容
 /// 紧接标题行，与文件树到标题行的间距相同。
-pub(crate) fn page_pad(page: &PluginPage) -> f32 {
+pub(crate) fn page_pad(page: &PluginPage, inline_header: bool) -> f32 {
     if page.sidebar || page.section {
         winc_theme::SIDEBAR_LIST_GAP
+    } else if page.panel && inline_header {
+        (winc_theme::TOP_BAR - BUTTON_H) / 2.0
     } else if page.panel {
         PANEL_PAGE_PAD
     } else if page.dock {
@@ -771,6 +777,7 @@ impl PageLayout {
         let mut partial = None;
         let prev_frozen = old.as_mut().and_then(|layout| {
             let same = layout.key.width == key.width
+                && layout.key.inline_header_width == key.inline_header_width
                 && layout.key.font == key.font
                 && layout.key.theme == key.theme;
             let content_changed = layout.key.revision != key.revision
@@ -789,6 +796,7 @@ impl PageLayout {
         if let Some(layout) = &mut old
             && layout.pending
             && layout.key.width == key.width
+            && layout.key.inline_header_width == key.inline_header_width
             && layout.key.font == key.font
             && layout.key.theme == key.theme
             && let Some(block) = layout.blocks.pop()
@@ -800,6 +808,7 @@ impl PageLayout {
         let (mut cache, mut memo, sections) = match old {
             Some(old)
                 if old.key.width == key.width
+                    && old.key.inline_header_width == key.inline_header_width
                     && old.key.font == key.font
                     && old.key.theme == key.theme =>
             {
@@ -809,7 +818,13 @@ impl PageLayout {
         };
         memo.0.prepare(winc_typeset::memo_key(|hasher| {
             use std::hash::Hash;
-            (key.width.to_bits(), key.font.map(f32::to_bits), key.theme).hash(hasher);
+            (
+                key.width.to_bits(),
+                key.inline_header_width.map(f32::to_bits),
+                key.font.map(f32::to_bits),
+                key.theme,
+            )
+                .hash(hasher);
         }));
         let mut flow = Flow {
             m: measure,
@@ -841,6 +856,11 @@ impl PageLayout {
         let mut ends = Vec::new();
         for range in block_ranges(&tree.roots) {
             let start = range.start;
+            flow.width = if start == 0 {
+                key.inline_header_width.unwrap_or(key.width)
+            } else {
+                key.width
+            };
             let hash = block_key(
                 &tree.roots,
                 range.clone(),
@@ -853,6 +873,16 @@ impl PageLayout {
                     MediaSource::Blob(blob) => blob.hash,
                 },
             );
+            // The first block has a different width from normal page content;
+            // don't reuse its geometry for an identical block in the body.
+            let hash = if start == 0 && key.inline_header_width.is_some() {
+                winc_typeset::memo_key(|h| {
+                    use std::hash::Hash;
+                    (hash, flow.width.to_bits()).hash(h);
+                })
+            } else {
+                hash
+            };
             let (first, last) = (
                 gap_kind(&tree.roots[range.start]),
                 gap_kind(&tree.roots[range.end - 1]),

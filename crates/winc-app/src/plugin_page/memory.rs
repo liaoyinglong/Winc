@@ -293,6 +293,7 @@ mod tests {
             key: LayoutKey {
                 revision: 1,
                 width: 400.0,
+                inline_header_width: None,
                 font: [14.0, 14.0],
                 images: 0,
                 theme: 0,

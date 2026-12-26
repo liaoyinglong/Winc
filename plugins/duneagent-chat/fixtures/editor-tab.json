@@ -237,6 +237,7 @@
     }
   ],
   "width": "normal",
+  "inlineHeader": false,
   "assets": [
     {
       "key": "890b0fa26ea4290d1c06",

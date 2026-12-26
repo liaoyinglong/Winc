@@ -77,8 +77,12 @@ minimum widths.
 
 ## Conversation-first layout
 
-The header is a single compact row: current session, new chat, history, and
-actions. The independently scrolling transcript contains subtle user-message
+The header is a single compact row: current session, new chat, history, actions,
+and Winc's native **Chat** launcher. When it opens, the toolbar shares the
+host's title row, giving the transcript back a row of vertical space. The
+renderer measures the actual native launcher and window controls; if the row
+cannot fit, it uses a separate toolbar below the title row instead. The toolbar
+remains pinned when a very short panel needs outer scrolling. The independently scrolling transcript contains subtle user-message
 cards and streaming native Markdown. Reading text uses the user-scaled prose
 role (15 logical px at Winc's default 13 px UI size), while speaker labels,
 attachment metadata and disclosure controls use the smaller UI role. Related
@@ -125,3 +129,10 @@ selects compact secondary text, `markdown.role: "reading"` selects the
 user-scaled reading size, and `button.quiet` / `button.fill` select quiet
 rendering / flexible row width. Existing plugin nodes retain their appearance
 and behavior unless they explicitly specify these fields.
+
+For native panel pages, `winc/render.inlineHeader: true` opts the first plain
+row of flexible/icon buttons into the host title bar when actual remaining width
+allows. It has no effect on editor-tab pages, non-button rows or panels without
+a native launcher. The rest of the page keeps its normal content width.
+
+- [Previous two-row header vs shared native title row](../../docs/dune-chat/header-comparison.png)

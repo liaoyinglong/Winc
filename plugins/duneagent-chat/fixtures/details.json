@@ -221,5 +221,6 @@
     }
   ],
   "width": "normal",
+  "inlineHeader": true,
   "assets": []
 }

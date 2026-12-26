@@ -917,7 +917,7 @@ export class Chat {
     for (const [key, image] of this.nextAssets) {
       if (!this.assets.has(key)) this.sendPage('winc/putImage', { key, mime: image.mimeType, data: image.data });
     }
-    this.emit('winc/render', { nodes, width: 'normal' });
+    this.emit('winc/render', { nodes, width: 'normal', inlineHeader: this.page === PAGE });
     for (const key of this.assets) if (!this.nextAssets.has(key)) this.sendPage('winc/putImage', { key, data: null });
     this.assets = new Set(this.nextAssets.keys());
   }
