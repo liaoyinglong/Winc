@@ -118,6 +118,401 @@ pub fn show_without_focus(window: &Window) {
 /// `NSWindowStyleMaskFullScreen`：窗口处于全屏（或正在进入全屏）时 `styleMask` 含这一位。
 const STYLE_FULL_SCREEN: usize = 1 << 14;
 
+/// `NSWindowStyleMaskFullSizeContentView`：内容视图延伸到透明标题栏下方时 `styleMask` 含这一位。
+const STYLE_FULL_SIZE_CONTENT_VIEW: usize = 1 << 15;
+
+/// 项目窗口共用的 `tabbingIdentifier`：只有带该标识的窗口才会被 `AppKit` 合并到同一标签组。
+const PROJECT_TABBING_ID: &str = "com.deeix.winc.project";
+
+/// `NSWindowTabbingModeAutomatic`：允许系统将同标识窗口合并为原生标签页。
+const TABBING_MODE_AUTOMATIC: isize = 0;
+
+/// `NSWindowTabbingModeDisallowed`：禁止窗口参与原生标签页合并（设置窗口、临时窗口）。
+const TABBING_MODE_DISALLOWED: isize = 2;
+
+/// `NSWindowTitleVisible`：显示系统标题栏标题。
+const TITLE_VISIBLE: isize = 0;
+
+/// `NSWindowTitleHidden`：隐藏系统标题栏标题（单窗口自定义顶栏模式）。
+const TITLE_HIDDEN: isize = 1;
+
+/// `NSWindowAbove`：将新标签窗口排在目标窗口之后（右侧）。
+const WINDOW_ABOVE: isize = 1;
+
+/// `NSWindowBelow`：将新标签窗口排在目标窗口之前（左侧）。
+const WINDOW_BELOW: isize = -1;
+
+/// 配置 `window` 的原生窗口标签能力。
+///
+/// `allow_tabs` 为 `true` 时设置 `tabbingIdentifier` 为项目组标识并开启
+/// `NSWindowTabbingModeAutomatic`；为 `false` 时设为 `NSWindowTabbingModeDisallowed`，确保独立
+/// 设置窗口与临时窗口不会被合并进项目标签组。
+pub fn configure_window_tabbing(window: &Window, allow_tabs: bool) {
+    let Some(ns_window) = ns_window(window) else {
+        return;
+    };
+    if allow_tabs {
+        let Some(tabbing_id) = ns_string(PROJECT_TABBING_ID) else {
+            return;
+        };
+        // SAFETY: `ns_window` 来自主线程上仍然存活的 `winit` 窗口，`tabbing_id` 是有效的
+        // `NSString`；`setTabbingIdentifier:` 与 `setTabbingMode:` 都是 `NSWindow` 的公开
+        // setter，不涉及指针所有权转移。
+        unsafe {
+            let () = msg_send![ns_window, setTabbingIdentifier: &*tabbing_id];
+            let () = msg_send![ns_window, setTabbingMode: TABBING_MODE_AUTOMATIC];
+        }
+    } else {
+        // SAFETY: `ns_window` 来自主线程上仍然存活的 `winit` 窗口，`setTabbingMode:` 是公开
+        // setter，参数为 `NSInteger` 值类型。
+        unsafe {
+            let () = msg_send![ns_window, setTabbingMode: TABBING_MODE_DISALLOWED];
+        }
+    }
+}
+
+/// 在窗口加入原生项目标签组之前，将其从透明自定义标题栏切回系统标题栏，保持外框 `frame` 不变。
+///
+/// 窗口处于全屏或已经关闭 `NSWindowStyleMaskFullSizeContentView` 时不做修改。
+pub fn prepare_window_for_tab_bar(window: &Window) {
+    let Some(ns_window) = ns_window(window) else {
+        return;
+    };
+    // SAFETY: `ns_window` 来自主线程上仍然存活的 `winit` 窗口，满足
+    // [`prepare_ns_window_for_tab_bar`] 的前提。
+    unsafe {
+        prepare_ns_window_for_tab_bar(ns_window);
+    }
+}
+
+/// 将指定的 `NSWindow` 从全尺寸内容视图切回系统标题栏以承载原生标签栏，并保持外框 `CGRect` 不变。
+///
+/// # Safety
+///
+/// `ns_window` 必须是主线程上有效的 `NSWindow`。
+unsafe fn prepare_ns_window_for_tab_bar(ns_window: &AnyObject) {
+    // SAFETY: 由调用方保证 `ns_window` 是主线程上有效的 `NSWindow`；调用的均为 `NSWindow` 的
+    // 公开方法，参数与返回值为整数、布尔值或值类型 `CGRect`。
+    unsafe {
+        let style: usize = msg_send![ns_window, styleMask];
+        if style & STYLE_FULL_SCREEN != 0 || style & STYLE_FULL_SIZE_CONTENT_VIEW == 0 {
+            return;
+        }
+        let frame: CGRect = msg_send![ns_window, frame];
+        let () = msg_send![ns_window, setStyleMask: style & !STYLE_FULL_SIZE_CONTENT_VIEW];
+        let () = msg_send![ns_window, setTitlebarAppearsTransparent: Bool::NO];
+        let () = msg_send![ns_window, setTitleVisibility: TITLE_VISIBLE];
+        let () = msg_send![ns_window, setFrame: frame, display: Bool::NO];
+    }
+}
+
+/// 将项目窗口 `tab` 作为新的原生标签页并入 `parent` 所在的标签组。
+///
+/// 合并前先将两个窗口切换到系统标题栏模式并确保二者启用了相同的项目 `tabbingIdentifier`，
+/// 再调用 `AppKit` 的 `addTabbedWindow:ordered:`：`before` 为 `true` 时使用 `NSWindowBelow`
+/// 插到 `parent` 左侧，否则使用 `NSWindowAbove` 插到 `parent` 右侧。
+pub fn add_project_tab(parent: &Window, tab: &Window, before: bool) {
+    prepare_window_for_tab_bar(parent);
+    prepare_window_for_tab_bar(tab);
+    configure_window_tabbing(parent, true);
+    configure_window_tabbing(tab, true);
+
+    let (Some(ns_parent), Some(ns_tab)) = (ns_window(parent), ns_window(tab)) else {
+        return;
+    };
+    if std::ptr::eq(ns_parent, ns_tab) {
+        return;
+    }
+
+    let ordering = if before { WINDOW_BELOW } else { WINDOW_ABOVE };
+    // SAFETY: `ns_parent` 和 `ns_tab` 来自主线程上仍然存活的两个不同 `winit` 窗口；
+    // `addTabbedWindow:ordered:` 是 `NSWindow` 的公开方法，由 `AppKit` 按引用计数管理标签组。
+    unsafe {
+        let () = msg_send![ns_parent, addTabbedWindow: ns_tab, ordered: ordering];
+    }
+}
+
+/// 根据 `window` 当前 `tabGroup` 的原生标签栏状态同步窗口标题栏样式，返回是否正显示项目标签栏。
+///
+/// 非全屏状态下，标签栏可见（或同组有 2 个及以上窗口）时关闭
+/// `NSWindowStyleMaskFullSizeContentView` 并恢复不透明系统标题栏；回到单窗口无标签栏时恢复
+/// 透明标题栏与自定义顶栏布局，切换时保持外框 `CGRect` 不变。
+pub fn sync_project_tab_chrome(window: &Window) -> bool {
+    let Some(ns_window) = ns_window(window) else {
+        return false;
+    };
+
+    // SAFETY: `ns_window` 来自主线程上仍然存活的 `winit` 窗口；`styleMask`、`tabGroup`、
+    // `isTabBarVisible`、`windows`、`count` 及标题栏样式 setter 均为 `AppKit` 公开 API，
+    // 返回的对象指针均先判空再解引用。
+    unsafe {
+        let style: usize = msg_send![ns_window, styleMask];
+        let tab_group: *mut AnyObject = msg_send![ns_window, tabGroup];
+        let tab_bar = if let Some(group) = tab_group.as_ref() {
+            let visible: Bool = msg_send![group, isTabBarVisible];
+            let group_windows: *mut AnyObject = msg_send![group, windows];
+            let count: usize = group_windows
+                .as_ref()
+                .map_or(0, |array| msg_send![array, count]);
+            visible.as_bool() || (style & STYLE_FULL_SCREEN == 0 && count >= 2)
+        } else {
+            false
+        };
+
+        if style & STYLE_FULL_SCREEN == 0 {
+            let has_full_size = style & STYLE_FULL_SIZE_CONTENT_VIEW != 0;
+            if has_full_size != !tab_bar {
+                let frame: CGRect = msg_send![ns_window, frame];
+                let next_style = if tab_bar {
+                    style & !STYLE_FULL_SIZE_CONTENT_VIEW
+                } else {
+                    style | STYLE_FULL_SIZE_CONTENT_VIEW
+                };
+                let () = msg_send![ns_window, setStyleMask: next_style];
+                let () = msg_send![ns_window, setTitlebarAppearsTransparent: Bool::new(!tab_bar)];
+                let () = msg_send![
+                    ns_window,
+                    setTitleVisibility: if tab_bar { TITLE_VISIBLE } else { TITLE_HIDDEN }
+                ];
+                let () = msg_send![ns_window, setFrame: frame, display: Bool::NO];
+            }
+        }
+
+        tab_bar
+    }
+}
+
+/// 将传入的全部项目窗口按调用方顺序合并为同一个 `AppKit` 原生标签组，并同步各窗口的标题栏外观。
+///
+/// 少于 2 个窗口时不做处理；合并时以当前焦点窗口（或第一个窗口）为锚点，依次把尚未同组的窗口
+/// 通过 `addTabbedWindow:ordered:` 追加到标签栏末尾，并在合并后保持锚点窗口为当前选中标签页。
+pub fn merge_all_project_windows(windows: &[&Window]) {
+    if windows.len() < 2 {
+        return;
+    }
+
+    for window in windows {
+        configure_window_tabbing(window, true);
+        prepare_window_for_tab_bar(window);
+    }
+
+    let mut fallback = None;
+    let mut anchor = None;
+    for window in windows {
+        let Some(ns_win) = ns_window(window) else {
+            continue;
+        };
+        if fallback.is_none() {
+            fallback = Some(ns_win);
+        }
+        // SAFETY: `ns_win` 来自主线程上仍然存活的 `winit` 窗口，`isKeyWindow` 是公开只读属性。
+        let is_key: Bool = unsafe { msg_send![ns_win, isKeyWindow] };
+        if is_key.as_bool() {
+            anchor = Some(ns_win);
+            break;
+        }
+    }
+
+    if let Some(anchor) = anchor.or(fallback) {
+        for window in windows {
+            let Some(other) = ns_window(window) else {
+                continue;
+            };
+            if std::ptr::eq(anchor, other) {
+                continue;
+            }
+            // SAFETY: `anchor` 与 `other` 来自主线程上仍然存活的两个不同 `winit` 窗口；
+            // `tabGroup`、`windows`、`lastObject` 及 `addTabbedWindow:ordered:` 均为 `AppKit` /
+            // `Foundation` 公开 API，所有对象指针先判空再使用。
+            unsafe {
+                let anchor_group: *mut AnyObject = msg_send![anchor, tabGroup];
+                let other_group: *mut AnyObject = msg_send![other, tabGroup];
+                if !anchor_group.is_null() && std::ptr::eq(anchor_group, other_group) {
+                    continue;
+                }
+                let mut tail = anchor;
+                if let Some(group) = anchor_group.as_ref() {
+                    let members: *mut AnyObject = msg_send![group, windows];
+                    if let Some(members) = members.as_ref() {
+                        let last: *mut AnyObject = msg_send![members, lastObject];
+                        if let Some(last) = last.as_ref() {
+                            tail = last;
+                        }
+                    }
+                }
+                let () = msg_send![tail, addTabbedWindow: other, ordered: WINDOW_ABOVE];
+            }
+        }
+        // SAFETY: `anchor` 来自主线程上仍然存活的 `winit` 窗口；`tabGroup` 与
+        // `setSelectedWindow:` 均为 `AppKit` 公开 API，`tabGroup` 先判空再使用。
+        unsafe {
+            let anchor_group: *mut AnyObject = msg_send![anchor, tabGroup];
+            if let Some(group) = anchor_group.as_ref() {
+                let () = msg_send![group, setSelectedWindow: anchor];
+            }
+        }
+    }
+
+    for window in windows {
+        let _ = sync_project_tab_chrome(window);
+    }
+}
+
+/// 应用即将退出（`applicationShouldTerminate:` 返回 `NSTerminateNow`）前抓取的原生窗口标签组
+/// 快照：每组按标签栏从左到右的顺序记录各 `NSWindow` 的原始指针地址。
+///
+/// `winit` 在 `applicationWillTerminate:` 中会先对所有窗口调用 `close` 再派发
+/// `ApplicationHandler::exiting`，而 `[NSWindow close]` 会将窗口移出其 `NSWindowTabGroup`；
+/// 提前快照可保证 `exiting` 阶段写回 `state.json` 时仍能准确映射回各项目路径（窗口关闭后
+/// `NSView.window` 仍指向同一个 `NSWindow` 对象）。
+static EXIT_TAB_GROUPS: Mutex<Option<Vec<Vec<usize>>>> = Mutex::new(None);
+
+/// 是否已在退出前抓取了原生窗口标签组快照。
+///
+/// 快照一旦建立，说明 `AppKit` 已确认终止应用，期间因 `winit` 关闭窗口触发的
+/// `WindowEvent::Destroyed` 不应再覆写运行期记录的 `tabGroups`。
+pub fn exit_tab_groups_captured() -> bool {
+    EXIT_TAB_GROUPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some()
+}
+
+/// 在 `applicationShouldTerminate:` 返回 `NSTerminateNow` 之前，从当前存活的 `NSApplication`
+/// 窗口中抓取全部原生标签页分组（按从左到右顺序记录 `NSWindow` 指针地址）。
+///
+/// 只能在主线程调用。
+pub(super) fn capture_exit_tab_groups() {
+    // SAFETY: 调用方保证在主线程调用；`sharedApplication`、`windows`、`count`、`objectAtIndex:`
+    // 均为 `AppKit` / `Foundation` 公开只读 API，所有对象指针均先判空再解引用，且 `index < count`。
+    let groups = unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let app_windows: *mut AnyObject = app
+            .as_ref()
+            .map_or(std::ptr::null_mut(), |app| msg_send![app, windows]);
+        if let Some(app_windows) = app_windows.as_ref() {
+            let count: usize = msg_send![app_windows, count];
+            let mut live: Vec<&AnyObject> = Vec::with_capacity(count);
+            for index in 0..count {
+                let member: *mut AnyObject = msg_send![app_windows, objectAtIndex: index];
+                if let Some(win) = member.as_ref() {
+                    live.push(win);
+                }
+            }
+            collect_tab_group_ptrs(&live)
+        } else {
+            Vec::new()
+        }
+    };
+    *EXIT_TAB_GROUPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(groups);
+}
+
+/// 从给定的 `NSWindow` 列表中读取当前 `AppKit` 原生标签分组，每组按标签栏从左到右的顺序返回
+/// 成员 `NSWindow` 指针地址，通过 `tabGroup` 指针去重，仅保留含 2 个及以上窗口的分组。
+///
+/// # Safety
+///
+/// 调用方必须在主线程调用，且 `ns_windows` 中每一项都必须是仍然存活的有效 `NSWindow`。
+unsafe fn collect_tab_group_ptrs(ns_windows: &[&AnyObject]) -> Vec<Vec<usize>> {
+    use std::collections::HashSet;
+
+    let mut seen_groups = HashSet::new();
+    let mut groups = Vec::new();
+    for &ns_win in ns_windows {
+        // SAFETY: 由调用方保证 `ns_win` 是主线程上有效的 `NSWindow`；`tabGroup`、`windows`、
+        // `count` 与 `objectAtIndex:` 均为 `AppKit` / `Foundation` 公开只读 API，所有对象指针
+        // 先判空再使用，`index` 严格小于 `count`。
+        unsafe {
+            let tab_group: *mut AnyObject = msg_send![ns_win, tabGroup];
+            let Some(group) = tab_group.as_ref() else {
+                continue;
+            };
+            if !seen_groups.insert(tab_group as usize) {
+                continue;
+            }
+            let members: *mut AnyObject = msg_send![group, windows];
+            let Some(members) = members.as_ref() else {
+                continue;
+            };
+            let count: usize = msg_send![members, count];
+            let mut ptrs = Vec::with_capacity(count);
+            for index in 0..count {
+                let member: *mut AnyObject = msg_send![members, objectAtIndex: index];
+                if !member.is_null() {
+                    ptrs.push(member as usize);
+                }
+            }
+            if ptrs.len() >= 2 {
+                groups.push(ptrs);
+            }
+        }
+    }
+    groups
+}
+
+/// 将 `NSWindow` 指针地址分组映射为已知的 [`WindowKey`](crate::winc::WindowKey) 分组，保持原
+/// 左右顺序并过滤未知、重复或剩余不足 2 个窗口的分组。
+fn resolve_tab_group_ptrs(
+    raw_groups: &[Vec<usize>],
+    by_ptr: &std::collections::HashMap<usize, crate::winc::WindowKey>,
+) -> Vec<Vec<crate::winc::WindowKey>> {
+    use std::collections::HashSet;
+
+    let mut seen_keys = HashSet::new();
+    let mut out = Vec::new();
+    for group in raw_groups {
+        let mut keys = Vec::with_capacity(group.len());
+        for ptr in group {
+            if let Some(&key) = by_ptr.get(ptr)
+                && !seen_keys.contains(&key)
+                && !keys.contains(&key)
+            {
+                keys.push(key);
+            }
+        }
+        if keys.len() >= 2 {
+            seen_keys.extend(keys.iter().copied());
+            out.push(keys);
+        }
+    }
+    out
+}
+
+/// 读取当前 `AppKit` 原生窗口标签分组，返回每个标签组按标签页顺序排列的
+/// [`WindowKey`](crate::winc::WindowKey) 列表。
+///
+/// 若应用已进入退出流程并提前抓取了分组快照，则优先按该快照映射，避免 `winit` 关闭窗口拆散
+/// `NSWindowTabGroup` 后读到空分组；其余时刻实时查询 `AppKit`。仅返回包含 2 个及以上已知窗口的
+/// 标签组。
+pub fn window_tab_groups(
+    windows: &[(crate::winc::WindowKey, &Window)],
+) -> Vec<Vec<crate::winc::WindowKey>> {
+    use std::collections::HashMap;
+
+    let mut by_ptr = HashMap::with_capacity(windows.len());
+    let mut ns_windows = Vec::with_capacity(windows.len());
+    for &(key, window) in windows {
+        if let Some(ns_win) = ns_window(window) {
+            by_ptr.insert(std::ptr::from_ref(ns_win) as usize, key);
+            ns_windows.push(ns_win);
+        }
+    }
+
+    if let Some(snapshot) = EXIT_TAB_GROUPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+    {
+        return resolve_tab_group_ptrs(snapshot, &by_ptr);
+    }
+
+    // SAFETY: `ns_windows` 中的每一项均来自主线程上仍然存活的 `winit` 窗口。
+    let raw_groups = unsafe { collect_tab_group_ptrs(&ns_windows) };
+    resolve_tab_group_ptrs(&raw_groups, &by_ptr)
+}
+
 /// 窗口的红绿灯：窗口模式下放进顶栏并垂直居中，全屏时交还给 `AppKit`。
 ///
 /// 全屏时 `AppKit` 在屏幕顶部显示的标题栏中绘制红绿灯，并按其默认位置排列：进入全屏的过渡开始时
@@ -170,11 +565,12 @@ impl TrafficLights {
             (retained, style)
         };
         let fullscreen = style & STYLE_FULL_SCREEN != 0;
+        let custom_title_bar = style & STYLE_FULL_SIZE_CONTENT_VIEW != 0;
         let shared = std::rc::Rc::new(Lights {
             window,
             bar_height,
             left,
-            end: std::cell::Cell::new(if fullscreen {
+            end: std::cell::Cell::new(if fullscreen || !custom_title_bar {
                 0.0
             } else {
                 winc_theme::TRAFFIC_LIGHTS_END
@@ -264,28 +660,51 @@ enum Step {
 }
 
 impl Lights {
+    /// 当前窗口是否启用了全尺寸内容视图（自定义顶栏模式）。
+    ///
+    /// 显示原生项目标签栏时 `STYLE_FULL_SIZE_CONTENT_VIEW` 被清除，系统接管标题栏与红绿灯，
+    /// 此时不再移动、隐藏或覆写标题栏容器。
+    fn full_size_content_view(&self) -> bool {
+        let ns_window = &*self.window;
+        // SAFETY: `ns_window` 是本结构持有的 `NSWindow`，只在主线程上使用；`styleMask` 是公开
+        // 只读属性。
+        let style: usize = unsafe { msg_send![ns_window, styleMask] };
+        style & STYLE_FULL_SIZE_CONTENT_VIEW != 0
+    }
+
     /// 处理全屏过渡中的一个时刻（见 [`TrafficLights`]），之后通知应用重新布局。
     fn transition(&self, step: Step) {
+        let custom = self.full_size_content_view();
         let end = match step {
             Step::WillEnter => {
                 self.fullscreen.set(true);
                 self.exiting.set(false);
-                self.set_hidden(false);
-                self.restore();
+                if custom {
+                    self.set_hidden(false);
+                    self.restore();
+                }
                 Some(0.0)
             }
             Step::WillExit => {
                 self.fullscreen.set(false);
                 self.exiting.set(true);
-                self.set_hidden(true);
-                self.place()
+                if custom {
+                    self.set_hidden(true);
+                    self.place()
+                } else {
+                    Some(0.0)
+                }
             }
             Step::DidExit => {
                 self.fullscreen.set(false);
                 self.exiting.set(false);
-                let end = self.place();
-                self.set_hidden(false);
-                end
+                if custom {
+                    let end = self.place();
+                    self.set_hidden(false);
+                    end
+                } else {
+                    Some(0.0)
+                }
             }
         };
         if let Some(end) = end {
@@ -303,10 +722,10 @@ impl Lights {
     /// 窗口模式下把红绿灯移入顶栏并垂直居中，返回最后一个按钮右边缘距窗口左边缘的距离（逻辑
     /// 像素）；按钮间距由系统决定（macOS 26 为 23，更早的版本为 20）。
     ///
-    /// 全屏时不移动按钮，返回 0：系统不在窗口内绘制红绿灯，布局按无红绿灯处理，顶栏左侧不保留
-    /// 其位置。取不到按钮时返回 `None`，调用方保留现有布局。
+    /// 全屏或启用原生项目标签栏时不移动按钮，返回 0：系统不在自定义顶栏内绘制红绿灯，布局按无
+    /// 红绿灯处理，顶栏左侧不保留其位置。取不到按钮时返回 `None`，调用方保留现有布局。
     fn place(&self) -> Option<f64> {
-        if self.fullscreen.get() {
+        if self.fullscreen.get() || !self.full_size_content_view() {
             return Some(0.0);
         }
         let ns_window = &*self.window;
@@ -689,4 +1108,41 @@ unsafe fn titlebar_container(view: &AnyObject) -> Option<&AnyObject> {
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::resolve_tab_group_ptrs;
+    use crate::winc::Winc;
+
+    #[test]
+    fn resolve_tab_group_ptrs_preserves_order_filters_unknown_and_dedups() {
+        let mut winc = Winc::new(None, None);
+        let k1 = winc.reserve().0;
+        let k2 = winc.reserve().0;
+        let k3 = winc.reserve().0;
+        let k4 = winc.reserve().0;
+
+        let by_ptr = HashMap::from([(0x100, k1), (0x200, k2), (0x300, k3), (0x400, k4)]);
+        let raw = vec![
+            // 未知指针被过滤，重复指针被去重，剩余 2 个按原顺序保留。
+            vec![0x999, 0x200, 0x200, 0x100],
+            // 未知指针过滤后只剩 1 个，退化丢弃（且不抢占后续分组对 k3 的归属）。
+            vec![0x300, 0x888],
+            // 与第一组重复的 0x100 被跳过，剩余 [k3, k4] 保留。
+            vec![0x100, 0x300, 0x400],
+            // 全部未知或空分组被忽略。
+            vec![],
+            vec![0x777, 0x666],
+        ];
+
+        assert_eq!(
+            resolve_tab_group_ptrs(&raw, &by_ptr),
+            vec![vec![k2, k1], vec![k3, k4]]
+        );
+        assert!(resolve_tab_group_ptrs(&raw, &HashMap::new()).is_empty());
+        assert!(resolve_tab_group_ptrs(&[], &by_ptr).is_empty());
+    }
 }

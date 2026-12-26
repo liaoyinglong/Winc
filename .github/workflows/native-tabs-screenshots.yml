@@ -1,0 +1,32 @@
+name: Native Tabs screenshots
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'crates/winc-app/src/macos/**'
+      - '.github/scripts/native-tabs-screenshots.sh'
+      - '.github/workflows/native-tabs-screenshots.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    if: github.repository == 'liaoyinglong/Winc'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build actual Winc application
+        run: cargo build --locked -p winc -p winc-pty
+      - name: Capture native project tabs
+        run: bash .github/scripts/native-tabs-screenshots.sh target/debug/winc "$RUNNER_TEMP/native-tabs"
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: native-tabs-screenshots
+          path: ${{ runner.temp }}/native-tabs/
+          if-no-files-found: warn

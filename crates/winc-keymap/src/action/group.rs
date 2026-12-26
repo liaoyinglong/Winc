@@ -44,6 +44,7 @@ impl Action {
             | NewFileInRoot
             | OpenFile
             | OpenFolder
+            | OpenFolderInNewTab
             | OpenWslFolder
             | OpenProject
             | AddFolder
