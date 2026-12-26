@@ -47,6 +47,7 @@ impl Action {
             ReloadFromDisk => "congcipanchongxinjiazai ccpcxjz",
             OpenFile => "dakai dk",
             OpenFolder => "dakaimulu dkml",
+            OpenFolderInNewTab => "zaixinxiangmubiaoqianzhongdakaimulu zxxmbqzdkml",
             OpenWslFolder => "dakaiwslmulu dkwslml",
             AddFolder => "tianjiamuludaoxiangmu tjmldxm",
             SaveProjectAs => "jiangxiangmulingcunwei jxmlcw",

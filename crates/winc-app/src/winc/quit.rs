@@ -127,6 +127,10 @@ impl Winc {
                         || crate::app::plugins::code::launching_plugins();
                     if running {
                         self.leave_screen();
+                    } else if cfg!(target_os = "macos") {
+                        // 在 AppKit 拆散原生标签组前记下退出状态。
+                        self.record_exit();
+                        self.left_screen = true;
                     }
                     return !running;
                 };
@@ -196,8 +200,69 @@ impl Winc {
         }
     }
 
-    /// 退出时记下其他窗口开着的目录（`State::others`），下次启动时各开一个窗口；当前窗口打开了
-    /// 目录时由它自己记入 `State::last`，没有打开目录时记下其中的标签（`State::standalone`）。
+    /// 返回当前各可见主编辑窗口在 macOS 原生标签栏中的分组，每组按标签从左到右的顺序记录对应的
+    /// 目录或项目路径，仅保留含 2 个及以上路径的分组；非 macOS 平台始终为空。
+    pub(super) fn current_tab_groups(&self) -> Vec<Vec<PathBuf>> {
+        #[cfg(not(target_os = "macos"))]
+        {
+            Vec::new()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let visible_count = self
+                .windows
+                .iter()
+                .filter(|slot| {
+                    !slot.app.is_settings_window()
+                        && !slot.app.is_one_off()
+                        && !slot.app.window.hidden
+                        && slot.app.system_window().is_some()
+                        && slot.app.session_path().is_some()
+                })
+                .count();
+            if visible_count < 2 {
+                return Vec::new();
+            }
+            let handles: Vec<(WindowKey, &winit::window::Window)> = self
+                .windows
+                .iter()
+                .filter(|slot| {
+                    !slot.app.is_settings_window()
+                        && !slot.app.is_one_off()
+                        && !slot.app.window.hidden
+                })
+                .filter_map(|slot| Some((slot.key, slot.app.system_window()?.as_ref())))
+                .collect();
+            let raw_groups = crate::macos::window_tab_groups(&handles);
+            let mut out: Vec<Vec<PathBuf>> = Vec::new();
+            let mut seen: Vec<PathBuf> = Vec::new();
+            for group in raw_groups {
+                let mut paths: Vec<PathBuf> = Vec::new();
+                for key in group {
+                    let Some(path) = self
+                        .windows
+                        .iter()
+                        .find(|slot| slot.key == key)
+                        .and_then(|slot| slot.app.session_key())
+                    else {
+                        continue;
+                    };
+                    if !seen.contains(&path) && !paths.contains(&path) {
+                        paths.push(path);
+                    }
+                }
+                if paths.len() >= 2 {
+                    seen.extend(paths.iter().cloned());
+                    out.push(paths);
+                }
+            }
+            out
+        }
+    }
+
+    /// 退出时记下其他窗口开着的目录（`State::others`）及 macOS 原生项目标签页分组
+    /// （`State::tab_groups`），下次启动时各开一个窗口并按组重新合并；当前窗口打开了目录时由它
+    /// 自己记入 `State::last`，没有打开目录时记下其中的标签（`State::standalone`）。
     ///
     /// 设置里关掉了「恢复上次的会话」时不记。
     pub(super) fn remember_windows(&mut self) {
@@ -219,9 +284,15 @@ impl Winc {
             .iter()
             .find(|slot| slot.app.settings.open && !slot.app.window.hidden)
             .map(|slot| slot.app.settings_view_snapshot());
+        let tab_groups = if reopen {
+            self.current_tab_groups()
+        } else {
+            Vec::new()
+        };
         let (_, result) = State::update(&path, &State::default(), |state| {
             state.others = others;
             state.standalone = standalone;
+            state.tab_groups = tab_groups;
             if let Some(view) = settings_view {
                 state.settings_view = Some(view);
             }
@@ -235,12 +306,17 @@ impl Winc {
     /// 下次启动仍打开它们。当前窗口的目录记入 `State::last`，其余的记入 `State::others`。窗口失去
     /// 焦点时还记下它的现场，以及没有打开目录的窗口中的标签（`State::standalone`）：当前窗口优先，
     /// 其次是最近用过的窗口。
+    /// macOS 上同时记下原生项目标签页分组。
     ///
     /// 每个事件处理完都调用，没变时不分配内存；写入在后台进行，退出时仍由
     /// [`Self::remember_windows`] 记下最终的现场。
     pub(super) fn record_windows(&mut self) {
         let stored = self.template.as_ref().and_then(|t| t.state_path.as_ref());
         if stored.is_none() || self.quitting.is_some() || self.left_screen {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if crate::macos::exit_tab_groups_captured() {
             return;
         }
         let mut left = false;
@@ -279,7 +355,26 @@ impl Winc {
                 .map(|(_, folder)| folder)
                 .eq(r.folders.iter().map(PathBuf::as_path))
         });
-        if !left && same_folders && (self.recorded_windows.as_ref()).is_some_and(|r| r.mark == mark)
+        let check_tabs = !same_folders
+            || (!reopen && !self.recorded_tab_groups.is_empty())
+            || (reopen && self.tab_groups_dirty);
+        let tab_groups = if check_tabs {
+            self.tab_groups_dirty = false;
+            Some(if reopen {
+                self.current_tab_groups()
+            } else {
+                Vec::new()
+            })
+        } else {
+            None
+        };
+        let tabs_changed = tab_groups
+            .as_ref()
+            .is_some_and(|groups| *groups != self.recorded_tab_groups);
+        if !left
+            && !tabs_changed
+            && same_folders
+            && (self.recorded_windows.as_ref()).is_some_and(|r| r.mark == mark)
         {
             return;
         }
@@ -292,7 +387,8 @@ impl Winc {
                 .max_by_key(|(at, _)| *at)
                 .map(|(_, session)| session)
         });
-        let unchanged = same_folders
+        let unchanged = !tabs_changed
+            && same_folders
             && self
                 .recorded_windows
                 .as_ref()
@@ -312,6 +408,8 @@ impl Winc {
             }
             return;
         };
+        let tab_groups = tab_groups.unwrap_or_else(|| self.recorded_tab_groups.clone());
+        self.recorded_tab_groups.clone_from(&tab_groups);
         self.recorded_windows = Some(RecordedWindows {
             folders: folders.clone(),
             mark,
@@ -336,6 +434,7 @@ impl Winc {
             state.others = (folders.into_iter())
                 .filter(|folder| Some(folder) != last)
                 .collect();
+            state.tab_groups = tab_groups;
         });
     }
 }
