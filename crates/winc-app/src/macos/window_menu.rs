@@ -190,11 +190,13 @@ pub fn add_window_menus(
                 menu,
                 winc_i18n::t!("menu-window-merge-all-windows"),
                 Sel::register(MERGE_ALL_ACTION),
-                "",
+                "q",
             );
             if let Some(merge) = merge.as_ref() {
                 let target: *mut AnyObject = msg_send![app, delegate];
                 let () = msg_send![merge, setTarget: target];
+                // ⌃Q 合并所有窗口；保留系统的 ⌘Q 退出应用。
+                let () = msg_send![merge, setKeyEquivalentModifierMask: MOD_CONTROL];
             }
             let separator: *mut AnyObject = msg_send![class!(NSMenuItem), separatorItem];
             if let Some(separator) = separator.as_ref() {
