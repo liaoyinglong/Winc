@@ -30,9 +30,11 @@ const fixture = async (name, configure) => {
     };
     await chat.pickModel();
   }
-  chat.nextAssets = new Map(); chat.assetBytes = 0;
-  const nodes = chat.nodes(), assets = Array.from(chat.nextAssets, ([key, image]) => ({ key, mime: image.mimeType, data: image.data }));
-  await writeFile(new URL(name + '.json', import.meta.url), JSON.stringify({ nodes, assets }, null, 2) + '\n');
+  let page;
+  chat.sendPage = (method, data) => { if (method === 'winc/render') page = data; };
+  chat.render();
+  const assets = Array.from(chat.nextAssets, ([key, image]) => ({ key, mime: image.mimeType, data: image.data }));
+  await writeFile(new URL(name + '.json', import.meta.url), JSON.stringify({ nodes: page.nodes, width: page.width, assets }, null, 2) + '\n');
 };
 const withAttachment = chat => {
   chat.draft = 'Use this reference: /sample-project/short.rs';
@@ -53,3 +55,17 @@ await fixture('streaming', chat => {
   chat.busy = true;
 });
 await fixture('editor-tab', withAttachment);
+
+await fixture('mixed-streaming', chat => {
+  chat.sessions[0].title = '中文会话 · Refactor greeting and verify the integration tests with a considerably longer session title';
+  chat.sessionConfig.availableModels[0].name = 'Example Model with an unusually long provider identifier';
+  chat.turns = [
+    { id: 'zh-user', role: 'user', text: '请检查 `src/hello.rs`，不要修改已有的文件路径和 API。' },
+    { id: 'zh-agent', role: 'assistant', thought: '查看已有测试。', toolCalls: [
+      { toolCallId: 'read', title: 'Read /sample-project/src/hello.rs', status: 'completed', rawInput: { path: '/sample-project/src/hello.rs' } },
+      { toolCallId: 'check', title: 'Run cargo test', status: 'in_progress' },
+    ], isStreaming: true, text: '### 已找到问题\n\n当前实现会在边界条件下丢失数据。先保留 API 和原始路径 `/sample-project/src/hello.rs`，再加入测试。\n\n- 验证空字符串和 Unicode 输入。\n- 保持现有接口返回值不变。\n\n```rust\nlet greeting = "你好, Winc";\nassert!(!greeting.is_empty());\n```\n\n正在执行测试，稍后更新结果。' },
+  ];
+  chat.busy = true;
+  chat.draft = '继续检查 src/hello.rs';
+});

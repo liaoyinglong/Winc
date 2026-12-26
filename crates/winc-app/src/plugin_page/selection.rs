@@ -32,7 +32,12 @@ impl PageRow {
             )
         };
         match &self.kind {
-            RowKind::Text(lines) | RowKind::Muted(lines) => {
+            RowKind::Text(lines) | RowKind::Muted(lines) | RowKind::Metadata(lines) => {
+                let size = if matches!(self.kind, RowKind::Metadata(_)) {
+                    metadata_size(size)
+                } else {
+                    size
+                };
                 let i = index(0.0, text_line(size), lines.len())?;
                 let (start, text) = lines.iter().nth(i)?;
                 Some(start + caret(Font::ui(size), text, 0.0)?)

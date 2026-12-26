@@ -32,6 +32,8 @@ pub(crate) const MAX_CELL_TEXT: usize = 2000;
 pub(crate) struct Typeset {
     /// Markdown 节点是否接受激活。
     pub activate: bool,
+    /// Reading surfaces use the larger, user-scaled body role.
+    pub reading: bool,
     /// 顶层的块，依次排列。
     pub blocks: Arc<[Block]>,
     /// 各顶层块排版所需的配额，含内部列表和代码行。
@@ -62,6 +64,7 @@ impl Hash for Typeset {
     fn hash<H: Hasher>(&self, state: &mut H) {
         state.write_u64(self.hash);
         self.activate.hash(state);
+        self.reading.hash(state);
     }
 }
 
@@ -219,6 +222,7 @@ impl Typeset {
             .collect();
         Self {
             activate: false,
+            reading: false,
             toggles,
             storage: (
                 count,

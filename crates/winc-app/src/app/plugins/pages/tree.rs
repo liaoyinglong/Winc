@@ -176,6 +176,8 @@ pub(crate) enum NodeKind {
     Text(String),
     /// 用次要颜色绘制的段落。
     Muted(String),
+    /// Smaller, secondary text for speaker labels and metadata.
+    Metadata(String),
     /// 带样式、等宽或色调的段落。
     Rich(RichText),
     /// 等宽的代码块。
@@ -216,6 +218,10 @@ pub(crate) enum NodeKind {
         icon: Option<super::ButtonImage>,
         /// 是否只显示图标。
         compact: bool,
+        /// Quiet, text-sized secondary control without a permanent background.
+        quiet: bool,
+        /// Fill available space in a row, keeping its other controls visible.
+        fill: bool,
         /// 是否用强调色绘制。
         primary: bool,
         /// 是否不可点击。
@@ -486,7 +492,10 @@ impl NodeKind {
     pub(crate) fn text_len(&self) -> usize {
         let count = |text: &String| text.chars().count();
         match self {
-            NodeKind::Heading(text) | NodeKind::Text(text) | NodeKind::Muted(text) => count(text),
+            NodeKind::Heading(text)
+            | NodeKind::Text(text)
+            | NodeKind::Muted(text)
+            | NodeKind::Metadata(text) => count(text),
             NodeKind::Rich(rich) => count(&rich.text),
             NodeKind::Code { text, .. }
             | NodeKind::Link { text, .. }
@@ -703,9 +712,10 @@ impl PageNode {
     /// 选区两端的字节偏移所依据的文字。
     pub(crate) fn selectable(&self) -> Option<&str> {
         match &self.kind {
-            NodeKind::Text(text) | NodeKind::Muted(text) | NodeKind::Code { text, .. } => {
-                Some(text)
-            }
+            NodeKind::Text(text)
+            | NodeKind::Muted(text)
+            | NodeKind::Metadata(text)
+            | NodeKind::Code { text, .. } => Some(text),
             NodeKind::Rich(rich) => Some(&rich.text),
             NodeKind::Typeset(t) => t.source.as_deref(),
             _ => None,

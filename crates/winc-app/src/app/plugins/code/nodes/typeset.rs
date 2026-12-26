@@ -24,6 +24,7 @@ pub(super) fn markdown(item: &Json, reader: &super::Reader) -> Option<NodeKind> 
     let source = clip_bytes(item.get("source")?.as_str()?, MAX_MARKDOWN);
     let mut content = Typeset::bounded(source, reader.blocks, reader.metadata, reader.text)?;
     content.activate = flag(item, "activate");
+    content.reading = item.get("role").and_then(Json::as_str) == Some("reading");
     Some(NodeKind::Typeset(content))
 }
 

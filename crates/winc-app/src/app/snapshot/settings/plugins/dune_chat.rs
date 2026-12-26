@@ -72,7 +72,7 @@ fn dune_chat_launcher_and_native_right_panel() {
                     ("page", super::text(page)),
                     ("tab", Json::Number(doc.0 as f64)),
                     ("nodes", fixture.get("nodes").unwrap().clone()),
-                    ("width", super::text("wide")),
+                    ("width", fixture.get("width").unwrap().clone()),
                 ]),
             ),
         );
@@ -189,6 +189,89 @@ fn dune_chat_launcher_and_native_right_panel() {
         "streaming controls should stay on one line"
     );
     shoot_if_asked(&mut app, "dune-chat-streaming");
+    // At the minimum panel width, titles can elide but cannot take space
+    // away from the fixed attach/stop/send targets.
+    app.drag_plugin_panel(280.0);
+    render_fixture(&mut app, doc, "chat", "mixed-streaming");
+    paint(&mut app);
+    let control = |app: &App, key: &str| {
+        app.hits
+            .plugin_page
+            .iter()
+            .find(|(_, hit)| hit.doc == doc && hit.id.as_ref() == key)
+            .unwrap_or_else(|| panic!("control {key} missing at narrow width"))
+            .0
+    };
+    let narrow_composer = app.page_drop_rect(doc, "attachment-drop").unwrap();
+    let narrow_transcript = app.page_drop_rect(doc, "transcript").unwrap();
+    assert!(narrow_transcript.h > narrow_composer.h);
+    let keys = ["attach", "model-menu", "stop", "send"];
+    let rects: Vec<_> = keys.iter().map(|key| control(&app, key)).collect();
+    for rect in &rects {
+        assert!(
+            rect.w >= 24.0 && rect.h >= 24.0,
+            "clipped control: {rect:?}"
+        );
+        assert!(rect.x >= narrow_composer.x && rect.right() <= narrow_composer.right() + 1.0);
+        assert!(
+            (rect.y - rects[0].y).abs() < 1.0,
+            "composer toolbar wrapped"
+        );
+    }
+    assert!(rects.windows(2).all(|pair| pair[0].right() <= pair[1].x));
+    let header = ["session-menu", "new", "history", "more"];
+    let headers: Vec<_> = header.iter().map(|key| control(&app, key)).collect();
+    assert!(headers.iter().all(|r| (r.y - headers[0].y).abs() < 1.0));
+    assert!(headers.windows(2).all(|pair| pair[0].right() <= pair[1].x));
+    shoot_if_asked(&mut app, "dune-chat-mixed-narrow");
+
+    // Exercise Winc's real composition event handler (simulated IME events,
+    // not a platform-specific OS IME). A render with the retained field ID
+    // must not cause Enter to submit the uncommitted candidate.
+    let prompt = app.plugin_page(doc).unwrap().inputs[0].id.clone();
+    app.focus_page_field(doc, prompt);
+    let draft = "Review src/hello.rs: ";
+    let field = &mut app.focused_page_field().unwrap().field;
+    field.set_text(draft);
+    // set_text selects the entire value, just as editing a dialog does.
+    // Start composition at the end, like a user appending another word.
+    field.set_caret(draft.len(), false);
+    app.code_fake_sent(id);
+    app.on_ime(winit::event::Ime::Preedit("ni".into(), Some((2, 2))));
+    render_fixture(&mut app, doc, "chat", "mixed-streaming");
+    paint(&mut app);
+    assert_eq!(app.focused_page_field().unwrap().field.text(), draft);
+    assert_eq!(app.ime.field_preedit, "ni");
+    let enter = winit::keyboard::Key::Named(winit::keyboard::NamedKey::Enter);
+    assert!(app.page_field_key(&enter, false));
+    assert!(
+        !app.code_fake_sent(id)
+            .iter()
+            .any(|s| s.contains("winc/submit"))
+    );
+    app.on_ime(winit::event::Ime::Commit("你".into()));
+    assert_eq!(
+        app.focused_page_field().unwrap().field.text(),
+        "Review src/hello.rs: 你"
+    );
+    assert!(app.page_field_key(&enter, false));
+    assert_eq!(
+        app.code_fake_sent(id)
+            .iter()
+            .filter(|s| s.contains("winc/submit"))
+            .count(),
+        1
+    );
+
+    app.drag_plugin_panel(420.0);
+    app.palette = Arc::clone(&app.appearance.themes.list(true)[0].palette);
+    render_fixture(&mut app, doc, "chat", "mixed-streaming");
+    paint(&mut app);
+    shoot_if_asked(&mut app, "dune-chat-mixed-dark");
+    app.palette = Arc::clone(&app.appearance.themes.list(false)[0].palette);
+    app.relayout();
+    paint(&mut app);
+
     let open = launcher(&app);
     assert!(
         app.layout

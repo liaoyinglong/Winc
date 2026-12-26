@@ -61,6 +61,8 @@ const TEXT_LEADING: f32 = 1.55;
 const HEADING_LEADING: f32 = 1.4;
 /// 按钮的高度（逻辑像素）。
 pub(crate) const BUTTON_H: f32 = 28.0;
+/// Horizontal inset for quiet actions; hit height stays unchanged.
+pub(crate) const QUIET_BUTTON_PAD: f32 = 6.0;
 /// 标签条和折叠面板标题的高度（逻辑像素）。
 pub(crate) const TAB_H: f32 = 30.0;
 /// 列表相邻两项之间的间距（逻辑像素）。
@@ -149,6 +151,8 @@ pub(crate) enum RowKind {
     Text(Lines),
     /// 次要颜色的段落，值为折行后的各行文字。
     Muted(Lines),
+    /// Compact secondary label.
+    Metadata(Lines),
     /// 带样式的段落。
     Rich(RichLines),
     /// 代码块，值为各行，每行是按位置排列的着色段。
@@ -215,6 +219,8 @@ pub(crate) enum RowKind {
         icon: Option<crate::app::plugins::pages::ButtonImage>,
         /// 是否只绘制图标。
         compact: bool,
+        /// Quiet secondary action.
+        quiet: bool,
         /// 是否用强调色绘制。
         primary: bool,
         /// 是否不可点击。
@@ -703,6 +709,16 @@ pub(crate) fn page_pad(page: &PluginPage) -> f32 {
 /// 返回字号为 `size` 的正文一行的高度（逻辑像素）。
 pub(crate) fn text_line(size: f32) -> f32 {
     (size * TEXT_LEADING).round()
+}
+
+/// Compact metadata uses the same interval as the small UI font.
+pub(crate) fn metadata_size(size: f32) -> f32 {
+    (size - (winc_theme::UI_FONT - winc_theme::UI_FONT_SMALL)).max(8.0)
+}
+
+/// Reading text uses a modestly larger size while respecting UI font scaling.
+pub(crate) fn reading_size(size: f32) -> f32 {
+    size * (15.0 / winc_theme::UI_FONT)
 }
 
 /// 返回正文字号为 `size` 时标题的字号（逻辑像素）。

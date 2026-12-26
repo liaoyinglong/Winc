@@ -23,6 +23,7 @@ impl Lines {
         let text = match &self.node.kind {
             NodeKind::Text(s)
             | NodeKind::Muted(s)
+            | NodeKind::Metadata(s)
             | NodeKind::Heading(s)
             | NodeKind::Progress { text: s, .. }
             | NodeKind::Link { text: s, .. } => s.as_str(),

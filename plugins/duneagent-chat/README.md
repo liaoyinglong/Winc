@@ -78,10 +78,19 @@ minimum widths.
 ## Conversation-first layout
 
 The header is a single compact row: current session, new chat, history, and
-actions. The independently scrolling body contains user-message cards and
-streaming native Markdown with collapsible thoughts and tool details. The fixed
-bottom composer contains the editable/selectable native input, attach icon,
-combined agent/model/reasoning picker, and send or stop/queue controls. A
+actions. The independently scrolling transcript contains subtle user-message
+cards and streaming native Markdown. Reading text uses the user-scaled prose
+role (15 logical px at Winc's default 13 px UI size), while speaker labels,
+attachment metadata and disclosure controls use the smaller UI role. Related
+content has tighter spacing than separate turns. Thinking and tool rows use
+quiet, keyboard-focusable buttons with no permanent filled background; explicit
+tool results and the primary send/stop action retain their visual distinction.
+The fixed bottom composer contains the native editable/selectable input, attach
+icon, combined agent/model/reasoning picker, and send or stop/queue controls.
+The two pickers consume the remaining row width and preserve a leading disclosure
+indicator and the full label in their tooltip; long names cannot push the
+fixed-width sibling buttons out of the row. The editor-tab conversation is
+bounded by the normal page measure rather than stretching across the full editor. A
 thumbnail tray is only shown when attachments exist. Commands, review context,
 history references, usage/quota, keep-alive, sync, approvals, reconnect, and
 opening an editor tab are available from the actions picker without consuming
@@ -95,11 +104,11 @@ WINC_SNAPSHOT_DIR=/tmp/winc-chat-snapshots cargo test --locked -p winc-app --lib
 cargo test --locked -p winc-app --lib chat_input_pastes_images_and_plain_file_paths_together
 ```
 
-Run `node plugins/duneagent-chat/fixtures/generate.mjs` to regenerate the native screenshot render trees from the actual Chat component. Tests include actual loopback WebSocket framing against a mock daemon, real ACP
+Run `node plugins/duneagent-chat/fixtures/generate.mjs` to regenerate the native screenshot render trees from the actual Chat component (including its real page-width setting). Tests include actual loopback WebSocket framing against a mock daemon, real ACP
 image blocks, mixed attachment handling, model/reasoning, tool details and
 native diff dispatch, queue, approvals and review context. Winc snapshots use
 the real CPUI renderer and actual native interaction paths with deterministic
-fixture conversations; they are not live agent replies.
+fixture conversations; they are not live agent replies. The snapshot test also checks the minimum-width toolbar with long localized labels, dark theme, and Enter during simulated native IME composition across a retained-field render. This exercises the Winc event handlers, not a real OS candidate window.
 
 - [Chat panel closed](../../docs/dune-chat/dune-chat-closed.png)
 - [Chat panel open with attachment](../../docs/dune-chat/dune-chat-open.png)
@@ -107,3 +116,12 @@ fixture conversations; they are not live agent replies.
 - [Streaming response with pinned composer](../../docs/dune-chat/dune-chat-streaming.png)
 - [Native agent/model/reasoning picker](../../docs/dune-chat/dune-chat-model-menu.png)
 - [Chat editor tab](../../docs/dune-chat/dune-chat-editor-tab.png)
+- [Same-fixture typography before/after comparison](../../docs/dune-chat/typography-comparison.png)
+- [Mixed Chinese/Latin streaming at the minimum 280 px panel width](../../docs/dune-chat/dune-chat-mixed-narrow.png)
+- [Dark-theme mixed transcript and committed input](../../docs/dune-chat/dune-chat-mixed-dark.png)
+
+The page-node appearance flags used here are opt-in: `text.role: "metadata"`
+selects compact secondary text, `markdown.role: "reading"` selects the
+user-scaled reading size, and `button.quiet` / `button.fill` select quiet
+rendering / flexible row width. Existing plugin nodes retain their appearance
+and behavior unless they explicitly specify these fields.

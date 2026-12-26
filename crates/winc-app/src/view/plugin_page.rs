@@ -30,8 +30,8 @@ use crate::app::plugins::page_input::{HitKind, PageDrop, PageHit};
 use crate::app::plugins::pages::{IconPixels, LinkTarget, PageField, PageState, Reveal, Tone};
 use crate::plugin_page::{
     BUTTON_H, CodeLines, LIST_GAP, LIST_MARKER_GAP, Labels, LayoutKey, ListItem, PROGRESS_H,
-    PageBars, PageLayout, PageMeasure, PageRow, RowKind, TypesetJob, code_line, code_size,
-    heading_line, heading_size, page_column, page_pad, text_line,
+    PageBars, PageLayout, PageMeasure, PageRow, QUIET_BUTTON_PAD, RowKind, TypesetJob, code_line,
+    code_size, heading_line, heading_size, metadata_size, page_column, page_pad, text_line,
 };
 
 /// 多行输入框显示的最少和最多行数，文字折行后的行数在这个范围内时框随之长高。
@@ -996,9 +996,14 @@ fn draw_row(
                 clip,
             );
         }
-        RowKind::Text(lines) | RowKind::Muted(lines) => {
+        RowKind::Text(lines) | RowKind::Muted(lines) | RowKind::Metadata(lines) => {
+            let size = if matches!(row.kind, RowKind::Metadata(_)) {
+                metadata_size(size)
+            } else {
+                size
+            };
             let (font, line) = (Font::ui(size), text_line(size));
-            let ink = if matches!(row.kind, RowKind::Muted(_)) {
+            let ink = if matches!(row.kind, RowKind::Muted(_) | RowKind::Metadata(_)) {
                 app.palette.text_muted
             } else {
                 color
@@ -1082,6 +1087,7 @@ fn draw_row(
             tip,
             icon,
             compact,
+            quiet,
         } => {
             let rect = Rect::new(x, y, row.w, BUTTON_H);
             let at = app.hits.plugin_page.len();
@@ -1091,25 +1097,58 @@ fn draw_row(
                 false => ButtonRole::Normal,
             };
             let (fill, ink) = action_colours(&app.palette, role, !disabled, hovered);
+            let (size, pad) = if *quiet {
+                (metadata_size(size), QUIET_BUTTON_PAD)
+            } else {
+                (size, DIALOG_BUTTON_PAD)
+            };
+            let ink = if *quiet && !disabled && !hovered {
+                app.palette.text_muted
+            } else {
+                ink
+            };
+            let background = !*quiet || hovered;
             let button_clip = rect.intersect(area);
             let drawn = icon.as_ref().is_some_and(|icon| {
                 draw_coloured_icon(app, frame, icon, ink, button_clip, |frame| {
-                    frame.rect_clipped(rect, RADIUS_ROW, fill, area);
+                    if background {
+                        frame.rect_clipped(rect, RADIUS_ROW, fill, area);
+                    }
                     let (cx, cy) = center(rect);
                     let mut left = cx - 8.0;
                     if !compact {
-                        let room = (rect.w - 2.0 * DIALOG_BUTTON_PAD - 22.0).max(0.0);
+                        let room = (rect.w - 2.0 * pad - 22.0).max(0.0);
                         let label = clipped(&mut paint.labels, frame, text, size, room);
                         left = (cx - (frame.measure(Font::ui(size), label) + 22.0) / 2.0).round();
-                        ui_text(frame, app, left + 22.0, rect, label, ink, button_clip);
+                        super::label(
+                            frame,
+                            app,
+                            size,
+                            (left + 22.0, rect),
+                            label,
+                            ink,
+                            button_clip,
+                        );
                     }
                     (left + 8.0, cy)
                 })
             });
             if !drawn {
-                let room = (rect.w - 2.0 * DIALOG_BUTTON_PAD).max(0.0);
-                let label = clipped(&mut paint.labels, frame, text, size, room);
-                draw_action_button(app, frame, rect, label, role, !disabled, hovered);
+                let room = (rect.w - 2.0 * pad).max(0.0);
+                let text = clipped(&mut paint.labels, frame, text, size, room);
+                if *quiet {
+                    if background {
+                        frame.rect_clipped(rect, RADIUS_ROW, fill, area);
+                    }
+                    let left = if *compact {
+                        center(rect).0 - frame.measure(Font::ui(size), text) / 2.0
+                    } else {
+                        rect.x + pad
+                    };
+                    super::label(frame, app, size, (left, rect), text, ink, button_clip);
+                } else {
+                    draw_action_button(app, frame, rect, text, role, !disabled, hovered);
+                }
             }
             if paint.focused(id) {
                 let ring = rect.inset(-2.0, -2.0);

@@ -57,6 +57,8 @@ fn render_messages_fill_only_the_senders_page_and_obey_the_caps() {
             text: edge_id,
             icon: None,
             compact: false,
+            quiet: false,
+            fill: false,
             primary: true,
             disabled: false,
             tooltip: None,

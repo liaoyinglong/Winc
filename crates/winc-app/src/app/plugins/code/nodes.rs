@@ -503,6 +503,8 @@ fn kind(item: &Json, id: Option<&str>, reader: &mut Reader) -> Option<NodeKind> 
             Some(NodeKind::Button {
                 text,
                 compact: compact && icon.is_some(),
+                quiet: flag(item, "quiet") && !flag(item, "primary"),
+                fill: flag(item, "fill") && !compact,
                 icon,
                 primary: flag(item, "primary"),
                 disabled: flag(item, "disabled"),
@@ -627,11 +629,15 @@ fn text_kind(item: &Json) -> Option<NodeKind> {
     let text = item.get("text")?.as_str()?;
     if !mono && tone.is_none() {
         let text = clip(text, MAX_RICH);
-        return Some(if muted {
-            NodeKind::Muted(text)
-        } else {
-            NodeKind::Text(text)
-        });
+        return Some(
+            if item.get("role").and_then(Json::as_str) == Some("metadata") {
+                NodeKind::Metadata(text)
+            } else if muted {
+                NodeKind::Muted(text)
+            } else {
+                NodeKind::Text(text)
+            },
+        );
     }
     push_span(
         &mut rich,

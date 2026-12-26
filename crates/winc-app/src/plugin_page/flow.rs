@@ -101,6 +101,7 @@ fn key_walk(
         | NodeKind::Rich(_)
         | NodeKind::Text(_)
         | NodeKind::Muted(_)
+        | NodeKind::Metadata(_)
         | NodeKind::Code { .. } => {
             node.scope(path).hash(hasher);
         }
@@ -243,6 +244,8 @@ impl Flow<'_> {
         let NodeKind::Button {
             text,
             compact,
+            quiet,
+            fill,
             icon,
             ..
         } = kind
@@ -252,9 +255,17 @@ impl Flow<'_> {
         if *compact {
             return BUTTON_H.min(width);
         }
+        if *fill {
+            return width;
+        }
         let extra = if icon.is_some() { 22.0 } else { 0.0 };
-        let w = (self.m.text(Font::ui(self.size), text) + extra + 2.0 * DIALOG_BUTTON_PAD)
-            .max(DIALOG_BUTTON_W);
+        let (size, pad) = if *quiet {
+            (metadata_size(self.size), QUIET_BUTTON_PAD)
+        } else {
+            (self.size, DIALOG_BUTTON_PAD)
+        };
+        let min = if *quiet { BUTTON_H } else { DIALOG_BUTTON_W };
+        let w = (self.m.text(Font::ui(size), text) + extra + 2.0 * pad).max(min);
         w.min(width).ceil()
     }
 
@@ -324,7 +335,12 @@ impl Flow<'_> {
         gap: f32,
         rows: &mut Vec<PageRow>,
     ) -> f32 {
-        let least = MIN_FILL.min(width);
+        // Flexible labels have a smaller minimum than arbitrary content. That keeps
+        // icon actions in the same row in the narrowest supported panels.
+        let minimum = |node: &PageNode| match node.kind {
+            NodeKind::Button { fill: true, .. } => 64.0_f32.min(width),
+            _ => MIN_FILL.min(width),
+        };
         // 横排宽度按块内遍历次序保存，嵌套横排使用后续区间。
         let base = self.width_at;
         let end = base + nodes.len();
@@ -336,6 +352,7 @@ impl Flow<'_> {
             self.remaining -= 1;
             let node = &nodes[self.widths.len() - base];
             let fixed = match &node.kind {
+                NodeKind::Button { fill: true, .. } => None,
                 NodeKind::Button { .. } => Some(self.button_width(&node.kind, width)),
                 NodeKind::Control(caption, widget) => {
                     let id = node.id.as_deref().unwrap_or_default();
@@ -363,7 +380,7 @@ impl Flow<'_> {
         let mut lines: Vec<Range<usize>> = Vec::new();
         let (mut start, mut used) = (0, 0.0);
         for (at, w) in fixed.iter().enumerate() {
-            let need = w.unwrap_or(least);
+            let need = w.unwrap_or_else(|| minimum(&nodes[at]));
             if at > start && used + gap + need > width {
                 lines.push(start..at);
                 (start, used) = (at, need);
@@ -386,9 +403,16 @@ impl Flow<'_> {
             let taken: f32 = widths.iter().flatten().sum();
             let fills = widths.iter().filter(|w| w.is_none()).count();
             let gaps = gap * (line.len() - 1) as f32;
-            let fill = match fills {
+            let minimums: f32 = line
+                .clone()
+                .filter(|at| self.widths[base + at].is_none())
+                .map(|at| minimum(&nodes[at]))
+                .sum();
+            let extra = match fills {
                 0 => 0.0,
-                fills => ((width - taken - gaps) / fills as f32).floor().max(least),
+                fills => ((width - taken - gaps - minimums) / fills as f32)
+                    .floor()
+                    .max(0.0),
             };
             let (mut left, mut tallest) = (x, 0.0f32);
             for at in line {
@@ -396,7 +420,7 @@ impl Flow<'_> {
                     break;
                 }
                 let w = self.widths[base + at]
-                    .unwrap_or(fill)
+                    .unwrap_or_else(|| minimum(&nodes[at]) + extra)
                     .min(x + width - left)
                     .max(1.0);
                 path.push(at as u16);
@@ -509,6 +533,7 @@ impl Flow<'_> {
                 NodeKind::Text(_)
                 | NodeKind::Heading(_)
                 | NodeKind::Muted(_)
+                | NodeKind::Metadata(_)
                 | NodeKind::Link { .. }
                 | NodeKind::List { .. }
                 | NodeKind::Progress { .. } => 0,
@@ -550,6 +575,16 @@ impl Flow<'_> {
                 let h = lines.len() as f32 * heading_line(size);
                 let width = self.block_width(&lines, heading, width);
                 (RowKind::Heading(lines), h, width)
+            }
+            NodeKind::Metadata(text) => {
+                let size = metadata_size(size);
+                let font = Font::ui(size);
+                let Some(lines) = self.lines(node, text, width, font) else {
+                    return 0.0;
+                };
+                let h = lines.len() as f32 * text_line(size);
+                let w = self.block_width(&lines, font, width);
+                (RowKind::Metadata(lines), h, w)
             }
             NodeKind::Text(text) | NodeKind::Muted(text) => {
                 let Some(lines) = self.lines(node, text, width, body) else {
@@ -648,6 +683,8 @@ impl Flow<'_> {
                 tooltip,
                 icon,
                 compact,
+                quiet,
+                ..
             } => {
                 let w = self.button_width(&node.kind, width);
                 let Some(id) = &node.id else { return 0.0 };
@@ -658,6 +695,7 @@ impl Flow<'_> {
                     disabled: *disabled,
                     icon: icon.clone(),
                     compact: *compact,
+                    quiet: *quiet,
                     tip: tooltip
                         .as_deref()
                         .or_else(|| compact.then_some(text.as_str()))

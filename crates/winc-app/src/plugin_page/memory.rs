@@ -72,6 +72,7 @@ impl PageRow {
         128 + match &self.kind {
             RowKind::Text(lines)
             | RowKind::Muted(lines)
+            | RowKind::Metadata(lines)
             | RowKind::Heading(lines)
             | RowKind::Link { lines, .. }
             | RowKind::Progress { caption: lines, .. } => lines.bytes(),
