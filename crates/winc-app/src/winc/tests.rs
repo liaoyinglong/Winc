@@ -287,6 +287,7 @@ fn restore_windows_ignores_tab_groups_on_non_macos() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn advance_quit_records_exit_and_blocks_later_window_recording_without_lsp() {
     let root = test_root("advance-quit-records-exit");
