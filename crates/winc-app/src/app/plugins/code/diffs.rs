@@ -175,6 +175,12 @@ pub(super) struct Diffs {
 }
 
 impl Diffs {
+    pub(super) fn owns(&self, doc: &winc_editor::Document) -> bool {
+        self.tabs
+            .get(&doc.id)
+            .is_some_and(|tab| tab.revision == doc.revision)
+    }
+
     /// 释放后台比较持有的弱引用所对应的结果队列。
     pub(super) fn cancel(&mut self) {
         if self.pending() {

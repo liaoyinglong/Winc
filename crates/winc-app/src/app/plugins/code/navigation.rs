@@ -48,7 +48,7 @@ impl App {
     }
 
     /// 正在接收键盘输入的页面，被浮层遮挡时为 `None`。
-    fn page_with_keyboard(&self) -> Option<DocumentId> {
+    pub(super) fn page_with_keyboard(&self) -> Option<DocumentId> {
         if !editor_or_page(self.focus) || self.page_covered() {
             return None;
         }

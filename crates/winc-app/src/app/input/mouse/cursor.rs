@@ -327,7 +327,7 @@ impl App {
                     crate::app::preview::markdown::TocTarget::Heading(_)
                         | crate::app::preview::markdown::TocTarget::Pin
                 )
-        ) || matches!(target, Target::BlameOpen(_))
+        ) || matches!(target, Target::BlameOpen(_) | Target::Review(_))
             || matches!(target, Target::InlineBlame(_)) && self.command_held()
             || matches!(target, Target::PluginNote(key) if self.plugin_note_clickable(key))
             || self.terminal.link.is_some()

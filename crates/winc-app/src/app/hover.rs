@@ -6,6 +6,7 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hover {
     None,
+    Review(crate::app::plugins::code::review::ReviewLine),
     /// 文件视图底部大纲里的一处（符号行、行首箭头、标题行及其右端的按钮）。
     Outline(OutlineTarget),
     /// 文件视图顶部「已打开的编辑器」里的一处（标题行、标签行或关闭按钮）。

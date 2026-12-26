@@ -238,6 +238,37 @@ pub(super) fn draw_diff(app: &mut App, frame: &mut Frame<'_>, index: usize) {
     let scroll = (scroll, shift.as_ref());
 
     let (drawn, caret) = draw_body(app, frame, &mut view, &parts, scroll, pos, &edit, &mut hits);
+    // Use the displayed row map, not unwrapped screen indices. Unified
+    // unchanged rows expose both old and new line numbers independently.
+    let mut review_hits = Vec::new();
+    for row in &drawn {
+        let SideRow::Line { line, part: 0, .. } = view.rows[row.side][row.row] else {
+            continue;
+        };
+        let sides = [(row.side, Some(line)), (LEFT, row.old_line)];
+        for (side, line) in sides {
+            let Some(line) = line else { continue };
+            let doc = &app.editor.documents[index];
+            if !app.review_diff_enabled(doc, &view, side) {
+                continue;
+            }
+            let target =
+                crate::app::plugins::code::review::ReviewLine::diff(doc, &view, side, line);
+            let pane = parts.panes[side];
+            let width = ((line + 1).ilog10().max(1) + 1) as f32 * app.metrics.cell;
+            let slot = Rect::new(pane.number_end - width, row.y, width, app.fonts.line_height);
+            if let Some(rect) = crate::view::draw_review_line(
+                app,
+                frame,
+                target,
+                slot,
+                pane.gutter.intersect(parts.body),
+            ) {
+                review_hits.push((rect, target));
+            }
+        }
+    }
+    app.hits.review.extend(review_hits);
     let caret = caret::Sliding::new(&view, &parts, 0, edit.slide, caret);
     caret::draw_sliding(app, frame, doc_id, caret, edit.slide.is_some());
     let id = app.editor.documents[index].id;

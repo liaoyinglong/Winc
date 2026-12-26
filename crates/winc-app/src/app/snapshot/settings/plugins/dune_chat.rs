@@ -133,7 +133,7 @@ fn dune_chat_launcher_and_native_right_panel() {
                 (session.y - toggle.y).abs() < 1.0,
                 "toolbar must share the launcher row"
             );
-            for key in ["session-menu", "new", "history", "more"] {
+            for key in ["session-menu", "new", "review-center", "more"] {
                 let rect = header_rect(app, key);
                 assert!((rect.y - toggle.y).abs() < 1.0);
                 assert!(rect.right() <= toggle.x, "overlap with the host launcher");
@@ -267,7 +267,7 @@ fn dune_chat_launcher_and_native_right_panel() {
         );
     }
     assert!(rects.windows(2).all(|pair| pair[0].right() <= pair[1].x));
-    let header = ["session-menu", "new", "history", "more"];
+    let header = ["session-menu", "new", "review-center", "more"];
     let headers: Vec<_> = header.iter().map(|key| control(&app, key)).collect();
     assert!(headers.iter().all(|r| (r.y - headers[0].y).abs() < 1.0));
     assert!(headers.windows(2).all(|pair| pair[0].right() <= pair[1].x));
@@ -372,4 +372,189 @@ fn dune_chat_launcher_and_native_right_panel() {
     render_fixture(&mut app, tab, "chat-tab", "editor-tab");
     shoot_if_asked(&mut app, "dune-chat-editor-tab");
     delete_for_test(&dir).unwrap();
+}
+
+#[test]
+fn dune_chat_review_center_editor_and_diff() {
+    use winc_editor::diff_view::{DiffSide, DiffView};
+    let dir = sample_folder("dune-chat-review");
+    let root = dir.join("plugins");
+    let id = "liaoyinglong.duneagent-chat";
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/duneagent-chat");
+    let text = std::fs::read_to_string(source.join("plugin.json")).unwrap();
+    manifest(&root, id, &text);
+    for file in ["main.mjs", "attachments.mjs", "format.mjs"] {
+        std::fs::copy(source.join(file), root.join(id).join(file)).unwrap();
+    }
+    let plugin = Plugin::parse(&text, winc_version::VERSION).unwrap();
+    let mut app = app_with(&dir, false);
+    app.config.plugins_enabled = Some(true);
+    app.config.plugins_active.insert(id.to_owned(), true);
+    app.state.approve_plugin(id, "0.1.0", &plugin.permissions);
+    reload_plugins(&mut app, &root);
+    app.code_fake_start(id, "node main.mjs");
+    app.open_path(&dir.join("short.rs"));
+    app.toggle_plugin_panel_page(id, "chat");
+    app.relayout();
+    paint(&mut app);
+    let panel = app.shown_panel_page().unwrap();
+    let render = |app: &mut App, name: &str, marks: Vec<Json>| {
+        let fixture = Json::parse(
+            &std::fs::read_to_string(source.join(format!("fixtures/{name}.json"))).unwrap(),
+        )
+        .unwrap();
+        app.code_message(
+            id,
+            &notification(
+                "winc/render",
+                Json::object([
+                    ("page", super::text("chat")),
+                    ("tab", Json::Number(panel.0 as f64)),
+                    ("nodes", fixture.get("nodes").unwrap().clone()),
+                    ("width", fixture.get("width").unwrap().clone()),
+                    ("inlineHeader", Json::Bool(true)),
+                    (
+                        "reviewLines",
+                        fixture
+                            .get("reviewLines")
+                            .cloned()
+                            .unwrap_or(Json::Bool(false)),
+                    ),
+                    ("reviewMarks", Json::Array(marks)),
+                ]),
+            ),
+        );
+        paint(app);
+    };
+    let take_event = |app: &mut App| {
+        app.code_fake_sent(id)
+            .iter()
+            .filter_map(|body| Json::parse(body))
+            .find(|v| v.get("method").and_then(Json::as_str) == Some("winc/reviewLine"))
+            .expect("gutter click sends line review event")
+            .get("params")
+            .unwrap()
+            .clone()
+    };
+    let hit_line = |app: &App, side, line| {
+        let (rect, hit) = app
+            .hits
+            .review
+            .iter()
+            .find(|(_, hit)| hit.side == side && hit.line == line)
+            .expect("native review hit");
+        ((rect.x + rect.w / 2.0, rect.y + rect.h / 2.0), *hit)
+    };
+    render(&mut app, "review-center", vec![]);
+    let (center, editor_hit) = hit_line(&app, None, 1);
+    app.code_fake_sent(id);
+    app.on_mouse_move(center.0, center.1);
+    paint(&mut app);
+    assert_eq!(app.pointer.hover, Hover::Review(editor_hit));
+    assert!(
+        app.code_fake_sent(id)
+            .iter()
+            .all(|body| !body.contains("winc/reviewLine")),
+        "hover never sends code"
+    );
+    click(&mut app, center);
+    let editor_event = take_event(&mut app);
+    assert_eq!(
+        editor_event.get("side").and_then(Json::as_str),
+        Some("editor")
+    );
+    assert_eq!(
+        editor_event.get("line").and_then(Json::as_number),
+        Some(2.0)
+    );
+    assert_eq!(
+        editor_event.get("codeSnippet").and_then(Json::as_str),
+        Some("    println!(\"hello\");")
+    );
+    render(&mut app, "review-draft", vec![]);
+    shoot_if_asked(&mut app, "dune-chat-review-draft");
+    render(&mut app, "review-center", vec![editor_event.clone()]);
+    assert!(app.review_marked(editor_hit));
+    shoot_if_asked(&mut app, "dune-chat-review-center");
+
+    let language = winc_syntax::detect("short.rs");
+    let path = dir.join("short.rs");
+    let old = "fn main() {\n    println!(\"Welcome\");\n}\n";
+    let new = "fn main() {\n    println!(\"hello\");\n}\n";
+    let mut diff = DiffView::new(
+        DiffSide::new("Before", old, None, language),
+        DiffSide::new("After", new, Some(path), language),
+    );
+    diff.set_unified(false);
+    app.show_compare("short.rs · Agent change", diff);
+    app.relayout();
+    paint(&mut app);
+    let (before, before_hit) = hit_line(&app, Some(0), 1);
+    click(&mut app, before);
+    let old_event = take_event(&mut app);
+    assert_eq!(old_event.get("side").and_then(Json::as_str), Some("before"));
+    assert_eq!(
+        old_event.get("codeSnippet").and_then(Json::as_str),
+        Some("    println!(\"Welcome\");")
+    );
+    let (after, _) = hit_line(&app, Some(1), 1);
+    click(&mut app, after);
+    let new_event = take_event(&mut app);
+    assert_eq!(new_event.get("side").and_then(Json::as_str), Some("after"));
+    assert_eq!(
+        new_event.get("codeSnippet").and_then(Json::as_str),
+        Some("    println!(\"hello\");")
+    );
+    render(
+        &mut app,
+        "review-center",
+        vec![editor_event.clone(), old_event.clone(), new_event],
+    );
+    assert!(app.review_marked(before_hit));
+    app.on_mouse_move(before.0, before.1);
+    shoot_if_asked(&mut app, "dune-chat-review-diff");
+
+    // A user click on the panel grants one reveal; the target is exactly the
+    // captured document/revision, not a stale working-copy line.
+    app.code_interacted(id);
+    app.code_message(
+        id,
+        &request(
+            super::text("reveal-review"),
+            "winc/revealReviewLine",
+            editor_event.clone(),
+        ),
+    );
+    assert_eq!(app.editor.active().unwrap().id, editor_hit.document);
+    let replies = app.code_fake_sent(id);
+    assert!(
+        replies
+            .iter()
+            .any(|r| r.contains("reveal-review") && r.contains("\"result\":null")),
+        "{replies:?}"
+    );
+
+    // A revision change must not reveal the previous line as if current.
+    app.editor.active_mut().unwrap().revision += 1;
+    app.set_focus(Focus::PanelPage);
+    app.code_interacted(id);
+    app.code_message(
+        id,
+        &request(
+            super::text("stale-review"),
+            "winc/revealReviewLine",
+            editor_event,
+        ),
+    );
+    assert!(
+        app.code_fake_sent(id)
+            .iter()
+            .any(|r| r.contains("stale-review") && r.contains("\"error\""))
+    );
+    render(&mut app, "panel", vec![]);
+    assert!(
+        app.hits.review.is_empty(),
+        "normal Chat leaves the regular gutter untouched"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }

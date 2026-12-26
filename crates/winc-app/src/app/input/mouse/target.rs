@@ -369,6 +369,7 @@ impl App {
             Target::Placeholder(action) => Hover::Placeholder(action),
             Target::PluginPage(index) => Hover::PluginPage(index),
             Target::Diff(target) => Hover::Diff(target),
+            Target::Review(target) => Hover::Review(target),
             Target::Combined(target) => Hover::Combined(target),
             Target::Log(target) => Hover::Log(target),
             Target::Start(action) => Hover::Start(action),
@@ -826,6 +827,11 @@ impl App {
         }
         if let Some(target) = hit(&self.hits.diff, x, y) {
             return Target::Diff(target);
+        }
+        if self.sticky_at(x, y).is_none()
+            && let Some(target) = hit(&self.hits.review, x, y)
+        {
+            return Target::Review(target);
         }
         if let Some(target) = hit(&self.hits.combined, x, y) {
             return Target::Combined(target);
@@ -1312,6 +1318,7 @@ impl App {
 /// 窗口中某一点上最上层的可交互目标，见 [`App::target_at`]。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Target {
+    Review(crate::app::plugins::code::review::ReviewLine),
     /// 在文件中查找的对话框中的部位。
     SearchDialog(crate::app::workspace::search_dialog::DialogPart),
     /// 辅助栏的「搜索」标签中的部位。

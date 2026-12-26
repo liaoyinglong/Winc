@@ -1,6 +1,6 @@
 // Stable native control identifiers and bounded presentation of protocol data.
 import { createHash } from 'node:crypto';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 export const cap = (s, n = 24000) => String(s ?? '').slice(0, n);
 export const stableId = (...parts) => createHash('sha256').update(parts.map(String).join('\0')).digest('hex').slice(0, 20);
 export function pretty(value, max = 120_000) {
@@ -46,17 +46,45 @@ export function compactUsage(usage) {
   if (usage.lastCacheDrop) lines.push(`Cache drop: ${number(usage.lastCacheDrop.prevHitPercent)}% → ${number(usage.lastCacheDrop.hitPercent)}%`);
   return lines;
 }
+export const MAX_REVIEWS = 50;
+export function projectPath(cwd, path) {
+  if (typeof path !== 'string' || !path || !cwd) throw Error('Review requires a project file.');
+  const full = resolve(cwd, path), rel = relative(cwd, full);
+  if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) throw Error('Review requires a file inside this project.');
+  return full;
+}
 export function reviewFromEditor(editor, comment) {
   if (!editor || typeof editor.path !== 'string' || !isAbsolute(editor.path) || editor.remote) throw Error('Select a local editor file first.');
   const pos = editor.selections?.[0];
   if (!pos?.start || !pos?.end) throw Error('No editor selection available.');
   const text = typeof editor.text === 'string' ? editor.text : '';
   const start = Math.max(1, pos.start.line || 1);
-  const end = Math.max(start, pos.end.line || start);
+  // A selection ending at column 1 of the next line does not include that line.
+  const end = Math.max(start, (pos.end.line || start) - (pos.end.column === 1 && pos.end.line > start ? 1 : 0));
   const snippet = text.split(/\r?\n/).slice(start - 1, Math.min(end, start + 99)).join('\n');
-  return { id: stableId(editor.path, start, end, comment), path: editor.path, startLine: start, endLine: end, codeSnippet: cap(snippet, 10000), comment: cap(comment, 2000) };
+  const anchor = Number.isSafeInteger(editor.document) && Number.isSafeInteger(editor.revision) ? {
+    document: editor.document, revision: editor.revision, sideRevision: 0, side: 'editor', line: start,
+  } : null;
+  return { id: stableId(editor.path, start, end, comment), path: editor.path, startLine: start, endLine: end, codeSnippet: cap(snippet, 10000), comment: cap(comment, 2000), anchor };
 }
-export const reviewText = items => items.length ? 'Review comments:\n' + items.map(x => `- ${x.path}:${x.startLine}-${x.endLine}\n  ${x.comment}\n\`\`\`\n${x.codeSnippet}\n\`\`\``).join('\n\n') : '';
+export function reviewFromLine(cwd, event, diffs) {
+  const { document, revision, sideRevision, side, line } = event;
+  if (![document, revision, sideRevision, line].every(Number.isSafeInteger) || line < 1 || !['editor', 'before', 'after'].includes(side)) throw Error('Invalid review location.');
+  const diff = side !== 'editor' ? diffs.get(document) : null;
+  const path = projectPath(cwd, event.path || diff?.path);
+  return {
+    id: stableId(path, document, revision, side, sideRevision, line),
+    path, startLine: line, endLine: line, codeSnippet: cap(event.codeSnippet, 10000), comment: '',
+    anchor: { document, revision, sideRevision, side, line },
+  };
+}
+export const reviewLocation = item => item.path + ':' + item.startLine + (item.endLine !== item.startLine ? '-' + item.endLine : '') + (item.anchor?.side === 'before' ? ' (before / original line)' : item.anchor?.side === 'after' ? ' (after / modified line)' : '');
+export const reviewText = items => items.length ? 'Review comments:\n' + items.map(x => {
+  // Preserve source snapshots even if the working file changes. Make the fence
+  // longer than any backtick run inside the snippet.
+  const fence = '`'.repeat(Math.max(3, ...Array.from(x.codeSnippet.matchAll(/`+/g), m => m[0].length + 1)));
+  return `- ${reviewLocation(x)}\n  ${x.comment}\n${fence}\n${x.codeSnippet}\n${fence}`;
+}).join('\n\n') : '';
 export const skillContext = (text, commands) => {
   const tokens = new Set((text.match(/(?:^|\s)\/[\w.-]+/g) ?? []).map(t => t.trim().slice(1)));
   return (commands ?? []).filter(s => s.kind === 'skill' && s.filePath && tokens.has(s.name.replace(/^\//, ''))).map(s => ({ name: s.name, filePath: s.filePath }));

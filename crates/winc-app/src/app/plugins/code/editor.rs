@@ -270,6 +270,7 @@ impl App {
                 }
                 Err(failure) => Err(failure),
             },
+            Ok(Request::RevealReviewLine(line)) => self.reveal_review_line(plugin, line, received),
             Ok(Request::Navigate { page, tab, id, end }) => self
                 .navigate_page(plugin, &page, tab, id, end, received)
                 .map(|()| Json::Null),

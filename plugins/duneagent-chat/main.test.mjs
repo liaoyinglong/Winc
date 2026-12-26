@@ -457,3 +457,94 @@ test('compact model picker and overflow menu reach the existing protocol actions
   assert.ok(!menu.items.some(i => i.label === 'Delete current session…'));
   chat.resetConnection();
 });
+
+test('native review center captures line snapshots, edits, reveals, removes and sends comments alone', async () => {
+  const { chat, clients, pages } = setup(); await tick();
+  const calls = [];
+  chat.hostRequest = async (method, params) => { calls.push({method, params}); return null; };
+  const event = { page:'chat', tab:12, document:7, revision:3, sideRevision:0, side:'editor', line:2, path:'/project/src/main.rs', codeSnippet:'    greet();' };
+  chat.handle('winc/reviewLine', event);
+  assert.equal(chat.reviewDraft, null, 'gutter events are ignored outside Review Center');
+  chat.handle('winc/click', {page:'chat',tab:12,id:'review-center'});
+  chat.handle('winc/reviewLine', event);
+  assert.equal(chat.reviewDraft.startLine, 2);
+  assert.equal(chat.reviewDraft.codeSnippet, '    greet();');
+  const draftId = chat.reviewDraft.id;
+  chat.handle('winc/input', {page:'chat',tab:12,id:'review-draft:'+draftId,value:'Keep this function pure.'});
+  chat.handle('winc/reviewLine', {...event, line:3});
+  assert.equal(chat.reviewDraft.id, draftId, 'a second click cannot discard unsaved input');
+  chat.handle('winc/click', {page:'chat',tab:12,id:'review-save'});
+  assert.equal(chat.reviewComments.length,1);
+  assert.equal(chat.reviewComments[0].comment,'Keep this function pure.');
+  assert.deepEqual(pages.filter(x=>x.method==='winc/render').at(-1).params.reviewMarks,[chat.reviewComments[0].anchor]);
+  chat.handle('winc/click',{page:'chat',tab:12,id:'review-edit:'+draftId});
+  chat.handle('winc/input',{page:'chat',tab:12,id:'review-draft:'+draftId,value:'Keep the public API unchanged.'});
+  chat.handle('winc/click',{page:'chat',tab:12,id:'review-save'});
+  chat.handle('winc/click',{page:'chat',tab:12,id:'review-jump:'+draftId});
+  assert.deepEqual(calls.at(-1), {method:'winc/revealReviewLine',params:{document:7, revision:3, sideRevision:0, side:'editor', line:2}});
+  chat.handle('winc/reviewLine',{...event,line:4,codeSnippet:'    return true;'});
+  chat.handle('winc/input',{page:'chat',tab:12,id:'review-draft:'+chat.reviewDraft.id,value:'Remove this note before sending.'});
+  chat.saveReview();
+  chat.handle('winc/click',{page:'chat',tab:12,id:'review-remove:'+chat.reviewComments[1].id});
+  assert.equal(chat.reviewComments.length,1);
+  const ws = clients[0];
+  const rpc = ws.rpc.bind(ws);
+  ws.rpc = async (method, params) => method==='prompt/send' ? {ok:false} : rpc(method,params);
+  await chat.send();
+  assert.equal(chat.reviewComments.length,1,'failed send preserves the comments');
+  ws.rpc = rpc;
+  await chat.send();
+  const send = ws.requests.at(-1).params;
+  assert.match(send.prompt,/\/project\/src\/main.rs:2/);
+  assert.match(send.prompt,/Keep the public API unchanged/);
+  assert.match(send.prompt,/greet\(\)/);
+  assert.match(send.prompt,/Please address these review comments/);
+  assert.equal(chat.reviewComments.length,0);
+  assert.equal(chat.reviewOpen,false);
+  chat.resetConnection();
+});
+
+test('review on both sides of an Agent diff has independent snapshots and correct project path', async () => {
+  const {chat, pages} = setup(); await tick();
+  chat.hostRequest = async method => method==='winc/showDiff' ? {tab:99} : {};
+  await chat.showDiff({toolCallId:'edit',diff:{path:'src/main.rs',oldText:'old()',newText:'new()'}});
+  chat.openReview();
+  const base = {page:'chat',tab:12,document:99,revision:1,sideRevision:0,line:1,path:null};
+  for (const [side, codeSnippet] of [['before','old()'],['after','new()']]) {
+    chat.handle('winc/reviewLine',{...base,side,codeSnippet});
+    chat.reviewDraft.comment = side === 'before' ? 'Retain the old behavior.' : 'Add a regression test.';
+    chat.saveReview();
+  }
+  assert.equal(chat.reviewComments.length,2);
+  assert.equal(chat.reviewComments[0].path,'/project/src/main.rs');
+  assert.notEqual(chat.reviewComments[0].id,chat.reviewComments[1].id);
+  const p = chat.preparePrompt('Review this', []).prompt;
+  assert.match(p,/before \/ original line/);
+  assert.match(p,/after \/ modified line/);
+  assert.match(p,/old\(\)/); assert.match(p,/new\(\)/);
+  chat.handle('winc/reviewLine',{...base,path:'/other/private.rs',side:'editor',codeSnippet:'secret'});
+  assert.equal(chat.reviewDraft,null);
+  chat.handle('winc/workspaceChanged',{path:'/other',remote:null});
+  assert.equal(chat.reviewComments.length,0);
+  assert.equal(chat.reviewDiffs.size,0);
+  assert.equal(pages.filter(x=>x.method==='winc/render').at(-1).params.reviewLines,false);
+  await tick(); chat.resetConnection();
+});
+
+test('review draft cannot be accidentally queued, saved notes queue without extra text', async () => {
+  const { chat } = setup(); await tick(); await chat.newSession();
+  chat.busy = true;
+  chat.openReview();
+  chat.lineReview({document:5,revision:1,sideRevision:0,side:'editor',line:1,path:'/project/a.ts',codeSnippet:'const x = 1;'});
+  chat.reviewDraft.comment = 'Check the boundary.';
+  await chat.send();
+  assert.equal(chat.queue.length, 0);
+  assert.ok(chat.reviewDraft);
+  chat.saveReview();
+  await chat.send();
+  assert.equal(chat.queue.length,1);
+  assert.match(chat.queue[0].payload.displayPrompt,/Check the boundary/);
+  assert.equal(chat.reviewComments.length,0);
+  assert.equal(chat.reviewOpen,false);
+  chat.resetConnection();
+});

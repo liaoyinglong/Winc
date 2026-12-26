@@ -142,6 +142,14 @@ const REQUESTS: &[(&str, RequestHandler)] = &[
     ("winc/focus", |params| navigate(params, true)),
     ("winc/reveal", |params| navigate(params, false)),
     ("winc/getEditor", get_editor),
+    ("winc/revealReviewLine", |params| {
+        super::review::ReviewLine::read(params)
+            .map(Request::RevealReviewLine)
+            .ok_or(Reason::BadParams {
+                method: "winc/revealReviewLine",
+                field: "line",
+            })
+    }),
     ("winc/applyEdit", apply_edit),
     ("winc/setSelection", selection::set_selection),
     ("winc/run", host::run),
@@ -611,6 +619,17 @@ fn render(params: &Json, icons: &PageIcons) -> Result<Inbound, Reason> {
     }
     tree.wide = params.get("width").and_then(Json::as_str) == Some("wide");
     tree.inline_header = params.get("inlineHeader").and_then(Json::as_bool) == Some(true);
+    tree.review_lines = params.get("reviewLines").and_then(Json::as_bool) == Some(true);
+    if tree.review_lines {
+        tree.review_marks = params
+            .get("reviewMarks")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+            .take(100)
+            .filter_map(super::review::ReviewLine::read)
+            .collect();
+    }
     Ok(Inbound::Render {
         page: page.to_owned(),
         tab,
@@ -912,6 +931,7 @@ fn open_file(params: &Json) -> Result<Inbound, Reason> {
 /// Winc 应答的请求及其参数。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Request {
+    RevealReviewLine(super::review::ReviewLine),
     /// 定位页面节点，未指定光标方向时只滚动。
     Navigate {
         page: String,

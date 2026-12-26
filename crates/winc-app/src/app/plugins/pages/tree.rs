@@ -732,6 +732,9 @@ pub(crate) struct PageTree {
     pub wide: bool,
     /// A panel may place its first compact button row in the host title bar.
     pub inline_header: bool,
+    /// A visible panel may opt in to editor line review.
+    pub review_lines: bool,
+    pub review_marks: Vec<crate::app::plugins::code::review::ReviewLine>,
     /// 内容的版本号，每棵新的或改过的树各不相同，布局据此判断是否重排。
     pub revision: u64,
     /// 内容中是否有动画节点（含未显示的标签页中的），没有时不必为播放做任何事。
@@ -751,6 +754,8 @@ impl PageTree {
             roots: roots.into(),
             wide: false,
             inline_header: false,
+            review_lines: false,
+            review_marks: Vec::new(),
             revision: 0,
             animated: false,
             players: Vec::new(),
@@ -780,6 +785,8 @@ impl PageTree {
         let mut hasher = DefaultHasher::new();
         self.wide.hash(&mut hasher);
         self.inline_header.hash(&mut hasher);
+        self.review_lines.hash(&mut hasher);
+        self.review_marks.hash(&mut hasher);
         self.roots.hash(&mut hasher);
         hasher.finish()
     }

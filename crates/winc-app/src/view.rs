@@ -1430,3 +1430,34 @@ fn marked_occurrences<'a>(
             .filter(move |&(a, b, _)| a < end && b > start)
     })
 }
+
+/// In review mode the hovered line number becomes an explicit add-comment
+/// button. A pending comment stays marked; the normal gutter is unchanged
+/// outside review mode. Returning the actual painted rectangle keeps input
+/// aligned with wrapping, folding and scrolling.
+fn draw_review_line(
+    app: &App,
+    frame: &mut cpui_render::Frame<'_>,
+    target: crate::app::plugins::code::review::ReviewLine,
+    rect: Rect,
+    clip: Rect,
+) -> Option<Rect> {
+    let rect = rect.intersect(clip);
+    if rect.w < 8.0 || rect.h < 8.0 {
+        return None;
+    }
+    let marked = app.review_marked(target);
+    let hovered = app.pointer.hover == Hover::Review(target);
+    if hovered {
+        let p = &*app.palette;
+        frame.rect_clipped(rect.inset(0.5, 1.0), 3.0, p.accent_fill, clip);
+        let center = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+        // A plus remains the same interaction even when a comment already
+        // exists; a new comment on the same line is allowed.
+        crate::icons::plus(frame, center, 9.0, p.text_on_accent, clip);
+    } else if marked {
+        let mark = Rect::new(rect.x, rect.y + 2.0, 2.0, rect.h - 4.0);
+        frame.rect_clipped(mark, 1.0, app.palette.accent, clip);
+    }
+    Some(rect)
+}
