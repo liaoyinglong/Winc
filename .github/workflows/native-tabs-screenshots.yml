@@ -15,8 +15,11 @@ permissions:
 jobs:
   macos:
     if: github.repository == 'liaoyinglong/Winc'
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v7
       - name: Build actual Winc application
