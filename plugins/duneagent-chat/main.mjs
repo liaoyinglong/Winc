@@ -374,11 +374,13 @@ export class Chat {
       const key = stableId(context, image.token, assetKey(image));
       return [{
         type: 'box', direction: 'row', gap: 8, children: [
-          this.imageNode(image, this.expandedImages.has(key) ? 300 : 128),
+          this.imageNode(image, this.expandedImages.has(key) ? 300 : (editable ? 88 : 128)),
           { type: 'box', gap: 4, children: [
             { type: 'text', text: cap(image.token || image.name || 'Image', 80) },
-            { type: 'button', id: `image-view:${key}`, text: this.expandedImages.has(key) ? 'Shrink' : 'Preview' },
-            ...(editable ? [{ type: 'button', id: `image-remove:${image.token}`, text: 'Remove' }] : []),
+            { type: 'box', direction: 'row', gap: 4, children: [
+              { type: 'button', id: `image-view:${key}`, text: this.expandedImages.has(key) ? 'Shrink' : 'Preview', icon: 'winc:preview', compact: true, tooltip: this.expandedImages.has(key) ? 'Shrink' : 'Preview' },
+              ...(editable ? [{ type: 'button', id: `image-remove:${image.token}`, text: 'Remove', icon: 'winc:delete', compact: true, tooltip: 'Remove attachment' }] : []),
+            ] },
           ] },
         ],
       }];
@@ -392,6 +394,7 @@ export class Chat {
     // reads settle, so a dropped image can never accidentally be omitted.
     if (value !== this.draft) this.draft = String(value);
     const generation = this.epoch;
+    this.expanded.delete('approvals');
     this.busy = this.sending = true; this.error = ''; this.render();
     try {
       await this.attachmentQueue;
@@ -675,7 +678,7 @@ export class Chat {
       const sent = await this.request('prompt/send', { sessionId: first.sessionId, ...first.payload });
       if (generation === this.epoch) {
         if (!sent?.ok) throw new Error('Dune did not accept the queued prompt.');
-        this.queue.shift();
+        this.queue = this.queue.filter(q => q.id !== first.id);
       }
     } catch (err) {
       if (generation === this.epoch) {
@@ -698,45 +701,103 @@ export class Chat {
     }
     return sessions;
   }
+  // Native quick-pick menus keep secondary actions out of the conversation.
+  async pickAction(title, items, selectedIndex = 0) {
+    const generation = this.epoch, sessionId = this.sessionId;
+    try {
+      if (!items.length) return;
+      const selected = await this.hostRequest('winc/showPick', { title, selected: Math.max(0, selectedIndex), items: items.map(({ label, detail }) => ({ label, ...(detail ? { detail } : {}) })) });
+      if (generation !== this.epoch || sessionId !== this.sessionId || !Number.isInteger(selected?.index)) return;
+      await items[selected.index]?.action?.();
+    } catch (err) {
+      if (generation === this.epoch) { this.error = cap(err.message, 500); this.render(); }
+    }
+  }
+  async pickSession() {
+    if (this.busy || this.sending || this.loading) return;
+    const sessions = this.visibleSessions();
+    await this.pickAction('Chat sessions', [
+      { label: '+ New chat', action: () => this.newSession() },
+      ...sessions.map(s => ({ label: s.title || s.id, detail: s.id === this.sessionId ? 'Current session' : 'Open session', action: () => this.load(s.id) })),
+      { label: 'Search all sessions…', action: () => this.pickHistory() },
+    ], sessions.findIndex(s => s.id === this.sessionId) + 1);
+  }
+  async pickModel() {
+    if (this.busy || this.sending || this.loading) return;
+    const config = this.sessionConfig ?? {};
+    const items = [
+      ...AGENTS.map((agent, i) => ({ label: AGENT_NAMES[i], detail: agent === this.agent ? 'Agent · current' : 'Switch agent', action: () => agent === this.agent ? undefined : this.connect(agent, null) })),
+      ...(config.availableModels ?? []).map(m => ({ label: m.name || m.value, detail: m.value === config.modelId ? 'Model · current' : 'Model', action: () => this.setOption('model', m.value) })),
+      ...(config.availableEfforts ?? []).map(e => ({ label: e.name || e.value, detail: e.value === config.effortId ? 'Reasoning · current' : 'Reasoning', action: () => this.setOption('effort', e.value) })),
+    ];
+    await this.pickAction('Agent, model and reasoning', items, items.findIndex(item => item.detail === 'Model · current'));
+  }
+  async pickMore() {
+    const idle = !this.busy && !this.sending && !this.loading;
+    await this.pickAction('Chat actions', [
+      ...(this.page === PAGE && this.openEditor ? [{ label: 'Open in editor tab', action: () => this.openEditor({ agent: this.agent, sessionId: this.sessionId }) }] : []),
+      ...(idle ? [
+        { label: 'Search session history', action: () => this.pickHistory() },
+        { label: 'Sync sessions', action: () => this.syncSessions() },
+        { label: 'Commands and skills', action: () => this.pickSlash() },
+        { label: 'Review selected editor code', action: () => this.addReview() },
+        { label: 'Reference another session', action: () => this.pickHistory(true) },
+      ] : []),
+      { label: 'Usage, quota and keep-alive', action: () => this.pickUsage() },
+      { label: 'Project approvals', action: () => this.refreshApprovals() },
+      ...(idle ? [{ label: 'Reconnect', action: () => this.connect() },
+        ...(this.sessionId ? [{ label: 'Delete current session…', action: () => this.deleteSession() }] : [])] : []),
+    ]);
+  }
+  async pickUsage() {
+    const lines = compactUsage(this.usage);
+    const quotas = (this.quota?.windows ?? []).map(q => ({ label: q.label, detail: `${q.usedPercent}% used${q.resetsAt ? ' · ' + q.resetsAt : ''}` }));
+    await this.pickAction('Usage and quota', [
+      ...(lines.length ? lines : ['No usage reported yet']).map(label => ({ label })),
+      ...quotas,
+      ...(this.quota?.error ? [{ label: this.quota.error }] : []),
+      { label: 'Refresh quota', action: async () => { const generation = this.epoch; await this.refreshQuota(); if (generation === this.epoch) await this.pickUsage(); } },
+      { label: this.keepalivePaused ? 'Resume keep-alive' : 'Pause keep-alive', detail: this.keepaliveStatus ? `${this.keepaliveStatus.count ?? 0} pings · ${this.keepaliveStatus.enabled ? 'enabled' : 'off'}` : '', action: () => this.toggleKeepalive() },
+    ]);
+  }
+  async pickQueue() {
+    if (this.sending) return;
+    await this.pickAction('Queued prompts', [
+      ...(this.queuePaused && !this.busy ? [{ label: 'Send next queued prompt', action: () => this.sendQueued() }] : []),
+      ...this.queue.map(q => ({ label: excerpt(q.payload.displayPrompt, 130), detail: 'Remove from queue', action: () => { if (!this.sending) { this.queue = this.queue.filter(x => x.id !== q.id); this.render(); } } })),
+    ]);
+  }
   nodes() {
     this.actions.clear();
     const button = (id, text, primary = false, disabled = false) => ({ type: 'button', id, text, primary, disabled });
     const txt = (text, muted = false) => ({ type: 'text', text, muted });
     const row = children => ({ type: 'box', direction: 'row', gap: 6, children });
     const bind = (id, label, fn, disabled = false) => button(this.action(id, fn), label, false, disabled);
-    const nodes = [{ type: 'heading', text: 'Dune Chat' }];
-    if (!this.cwd) { nodes.push(txt('Open a local project folder to chat.', true)); return nodes; }
+    const icon = (id, name, tooltip, primary = false, disabled = false) => ({ ...button(id, tooltip, primary, disabled), icon: 'winc:' + name, compact: true, tooltip });
+    const nodes = [];
+    if (!this.cwd) { nodes.push({ type: 'heading', text: 'Dune Chat' }, txt('Open a local project folder to chat.', true)); return nodes; }
     if (this.status !== 'connected') {
-      nodes.push(txt(this.status === 'connecting' ? 'Connecting to duneagent…' : 'Dune disconnected.', true));
+      nodes.push({ type: 'heading', text: 'Dune Chat' }, txt(this.status === 'connecting' ? 'Connecting to duneagent…' : 'Dune disconnected.', true));
       if (this.error) nodes.push(txt(this.error));
       nodes.push(button('retry', 'Retry', true, this.loading));
       return nodes;
     }
-    const sessions = this.visibleSessions();
     const locked = this.busy || this.loading || this.sending;
     const model = this.sessionConfig ?? {};
-    nodes.push(
-      txt(`Connected · local duneagent · ${this.backendState}`, true),
-      { type: 'select', id: 'agent', kind: 'buttons', options: AGENT_NAMES, value: Math.max(0, AGENTS.indexOf(this.agent)), disabled: locked },
-      { type: 'select', id: 'session', compact: true, options: ['Select session…', ...sessions.map(s => cap(s.title || s.id, 100))], value: Math.max(0, sessions.findIndex(s => s.id === this.sessionId) + 1), disabled: locked },
-      row([button('new', '+ New', false, locked), button('history', 'History', false, locked), button('sync', 'Sync', false, locked), button('delete-session', 'Delete', false, locked || !this.sessionId)]),
-    );
-    if (model.availableModels?.length) nodes.push({ type: 'select', id: 'model', label: 'Model', options: model.availableModels.map(x => x.name || x.value), value: Math.max(0, model.availableModels.findIndex(x => x.value === model.modelId)), disabled: locked });
-    else if (model.modelName || model.modelId) nodes.push(txt(model.modelName || model.modelId, true));
-    if (model.availableEfforts?.length) nodes.push({ type: 'select', id: 'effort', label: 'Reasoning', kind: 'buttons', options: model.availableEfforts.map(x => x.name || x.value), value: Math.max(0, model.availableEfforts.findIndex(x => x.value === model.effortId)), disabled: locked });
-    if (this.usage?.contextWindow > 0) nodes.push({ type: 'progress', id: 'context-progress', value: Math.min(1, Math.max(0, this.usage.usedTokens / this.usage.contextWindow)), text: `Context ${Math.round(this.usage.usedTokens / this.usage.contextWindow * 100)}%` });
-    nodes.push(row([bind('telemetry', this.expanded.has('telemetry') ? '▾ Usage' : '▸ Usage', () => this.toggle('telemetry')), button('retry', 'Reconnect', false, locked), button('approvals', 'Approvals'), ...(this.page === PAGE && this.openEditor ? [button('editor-tab', 'Open tab')] : [])]));
-    if (this.expanded.has('telemetry')) {
-      for (const line of compactUsage(this.usage)) nodes.push(txt(line, true));
-      if (this.quota?.windows) for (const window of this.quota.windows) nodes.push({ type: 'progress', value: Math.min(1, Math.max(0, window.usedPercent / 100)), text: `${window.label}: ${window.usedPercent}% used${window.resetsAt ? ' · ' + window.resetsAt : ''}` });
-      if (this.quota?.error) nodes.push(txt(this.quota.error, true));
-      if (this.keepaliveStatus) nodes.push(txt(`Keep-alive: ${this.keepaliveStatus.enabled ? 'enabled' : 'off'} · ${this.keepaliveStatus.count ?? 0} pings`, true));
-      nodes.push(row([button('quota', 'Refresh quota', false, this.loading), button('keepalive', this.keepalivePaused ? 'Resume keep-alive' : 'Pause keep-alive')]));
-    }
-    nodes.push({ type: 'separator' });
+    const current = this.sessions.find(s => s.id === this.sessionId);
+    const title = current?.title || (this.sessionId ? 'Chat' : 'New chat');
+    const short = (value, n) => String(value ?? '').length > n ? String(value).slice(0, n - 1) + '…' : String(value ?? '');
+    const usageText = this.usage?.contextWindow > 0 ? `Context ${Math.round(this.usage.usedTokens / this.usage.contextWindow * 100)}%` : '';
+    // One unobtrusive header row. No always-open settings or session controls.
+    nodes.push(row([
+      { ...button('session-menu', short(title, 20) + ' ▾', false, locked), tooltip: title + ' · Switch session' },
+      icon('new', 'add', 'New chat', false, locked),
+      icon('history', 'history', 'Session history', false, locked),
+      icon('more', 'settings', 'Chat actions' + (usageText ? ' · ' + usageText : '')),
+    ]), { type: 'separator' });
     const transcript = [];
     if (this.approvalLoaded && this.expanded.has('approvals')) {
-      transcript.push(row([bind('hide-approvals', '▾ Project approvals', () => this.toggle('approvals')), button('approvals', 'Refresh')]));
+      transcript.push(row([bind('hide-approvals', '‹ Back to chat', () => this.toggle('approvals')), button('approvals', 'Refresh')]));
       if (!this.approvals.length) transcript.push(txt('No dispatch approvals for this workspace.', true));
       for (const item of this.approvals.slice(0, 30)) {
         transcript.push({ type: 'box', style: 'card', children: [
@@ -748,82 +809,101 @@ export class Chat {
           ])] : []),
         ] });
       }
-    }
-    if (!this.turns.length) transcript.push(txt('Ask an agent about your workspace.', true));
-    let remainingText = 420_000;
-    const bounded = (value, limit = 24000) => {
-      const result = excerpt(value, Math.max(0, Math.min(limit, remainingText)));
-      remainingText = Math.max(0, remainingText - result.length);
-      return result;
-    };
-    for (const turn of this.turns.slice(-24)) {
-      const turnKey = stableId(turn.id, turn.createdAt, turn.role);
-      transcript.push({ type: 'heading', text: turn.role === 'user' ? 'You' : AGENT_NAMES[AGENTS.indexOf(this.agent)] ?? 'Agent' });
-      if (turn.thought) {
-        const id = `thought:${turnKey}`;
-        transcript.push(bind(id, this.expanded.has(id) ? '▾ Thinking' : '▸ Thinking', () => this.toggle(id)));
-        if (this.expanded.has(id)) transcript.push({ type: 'markdown', source: bounded(turn.thought, 32000) });
-      }
-      if (turn.toolCalls?.length) {
-        const group = `tools:${turnKey}`;
-        const running = turn.toolCalls.some(t => t.status === 'in_progress' || t.status === 'pending');
-        transcript.push(bind(group, `${this.expanded.has(group) ? '▾' : '▸'} ${running ? 'Running' : 'Used'} ${turn.toolCalls.length} tool${turn.toolCalls.length === 1 ? '' : 's'}`, () => this.toggle(group)));
-        if (this.expanded.has(group)) {
-          for (const tool of turn.toolCalls.slice(-20)) {
-            const id = `tool:${stableId(turnKey, tool.toolCallId)}`;
-            transcript.push(bind(id, `${this.expanded.has(id) ? '▾' : '▸'} ${cap(tool.title || 'Tool', 160)} · ${tool.status || 'unknown'}`, () => this.toggle(id)));
-            if (!this.expanded.has(id)) continue;
-            const raw = `raw:${id}`;
-            transcript.push(bind(raw, this.expanded.has(raw) ? 'Structured view' : 'Raw JSON', () => this.toggle(raw)));
-            if (this.expanded.has(raw)) transcript.push({ type: 'code', language: 'json', text: bounded(pretty(tool), 40000) });
-            else {
-              if (tool.rawInput !== undefined) transcript.push(txt('Input', true), { type: 'code', language: 'json', text: bounded(pretty(tool.rawInput), 18000) });
-              if (tool.rawOutput !== undefined) transcript.push(txt('Output', true), { type: 'code', language: 'text', text: bounded(pretty(tool.rawOutput), 36000) });
-              if (tool.diff) transcript.push(bind(`diff:${id}`, 'Open native diff · ' + cap(tool.diff.path || '', 90), () => void this.showDiff(tool)));
-              for (const [i, location] of (tool.locations ?? []).slice(0, 10).entries()) {
-                if (!isAbsolute(location.path)) continue;
-                transcript.push(bind(`loc:${id}:${i}`, 'Open ' + cap(location.path, 80) + (location.line ? ':' + location.line : ''), () => this.sendPage('winc/openFile', { path: location.path, ...(location.line ? { line: location.line } : {}) })));
+    } else {
+      if (!this.turns.length) transcript.push({ type: 'box', align: 'center', gap: 10, children: [{ type: 'heading', text: 'How can I help?' }, txt('Ask about this project, or drop a file or image.', true)] });
+      let remainingText = 420_000;
+      const bounded = (value, limit = 24000) => {
+        const result = excerpt(value, Math.max(0, Math.min(limit, remainingText)));
+        remainingText = Math.max(0, remainingText - result.length);
+        return result;
+      };
+      for (const turn of this.turns.slice(-24)) {
+        const turnKey = stableId(turn.id, turn.createdAt, turn.role);
+        const message = [txt(turn.role === 'user' ? 'You' : AGENT_NAMES[AGENTS.indexOf(this.agent)] ?? 'Agent', true)];
+        const thoughtId = `thought:${turnKey}`, toolsId = `tools:${turnKey}`;
+        if (turn.thought && turn.toolCalls?.length && !this.expanded.has(thoughtId) && !this.expanded.has(toolsId)) {
+          const running = turn.toolCalls.some(t => t.status === 'in_progress' || t.status === 'pending');
+          message.push(row([
+            bind(thoughtId, '▸ Thinking', () => this.toggle(thoughtId)),
+            bind(toolsId, `▸ ${running ? 'Running' : 'Used'} ${turn.toolCalls.length} tool${turn.toolCalls.length === 1 ? '' : 's'}`, () => this.toggle(toolsId)),
+          ]));
+        } else {
+          if (turn.thought) {
+            const id = thoughtId;
+            message.push(bind(id, this.expanded.has(id) ? '▾ Thinking' : '▸ Thinking', () => this.toggle(id)));
+            if (this.expanded.has(id)) message.push({ type: 'markdown', source: bounded(turn.thought, 32000) });
+          }
+          if (turn.toolCalls?.length) {
+            const group = toolsId;
+            const running = turn.toolCalls.some(t => t.status === 'in_progress' || t.status === 'pending');
+            message.push(bind(group, `${this.expanded.has(group) ? '▾' : '▸'} ${running ? 'Running' : 'Used'} ${turn.toolCalls.length} tool${turn.toolCalls.length === 1 ? '' : 's'}`, () => this.toggle(group)));
+            if (this.expanded.has(group)) {
+              for (const tool of turn.toolCalls.slice(-20)) {
+                const id = `tool:${stableId(turnKey, tool.toolCallId)}`;
+                message.push(bind(id, `${this.expanded.has(id) ? '▾' : '▸'} ${cap(tool.title || 'Tool', 160)} · ${tool.status || 'unknown'}`, () => this.toggle(id)));
+                if (!this.expanded.has(id)) continue;
+                const raw = `raw:${id}`;
+                message.push(bind(raw, this.expanded.has(raw) ? 'Structured view' : 'Raw JSON', () => this.toggle(raw)));
+                if (this.expanded.has(raw)) message.push({ type: 'code', language: 'json', text: bounded(pretty(tool), 40000) });
+                else {
+                  if (tool.rawInput !== undefined) message.push(txt('Input', true), { type: 'code', language: 'json', text: bounded(pretty(tool.rawInput), 18000) });
+                  if (tool.rawOutput !== undefined) message.push(txt('Output', true), { type: 'code', language: 'text', text: bounded(pretty(tool.rawOutput), 36000) });
+                  if (tool.diff) message.push(bind(`diff:${id}`, 'Open native diff · ' + cap(tool.diff.path || '', 90), () => void this.showDiff(tool)));
+                  for (const [i, location] of (tool.locations ?? []).slice(0, 10).entries()) {
+                    if (!isAbsolute(location.path)) continue;
+                    message.push(bind(`loc:${id}:${i}`, 'Open ' + cap(location.path, 80) + (location.line ? ':' + location.line : ''), () => this.sendPage('winc/openFile', { path: location.path, ...(location.line ? { line: location.line } : {}) })));
+                  }
+                }
               }
             }
           }
         }
+        if (turn.text) {
+          const id = `message:${turnKey}`;
+          message.push({ type: 'markdown', source: bounded(turn.text, this.expanded.has(id) ? 100000 : 24000) });
+          if (turn.text.length > 24000) message.push(bind(id, this.expanded.has(id) ? 'Collapse long message' : 'Expand long message', () => this.toggle(id)));
+        }
+        const stored = (turn.images ?? []).map(fromStoredImage).filter(Boolean);
+        if (stored.length) message.push(...this.imageRows(stored, false, turnKey));
+        else if (turn.imagesPending) message.push(txt('Attachment preview pending session sync.', true));
+        if (turn.error) message.push(txt(cap(turn.error, 500)));
+        if (turn.stopReason && turn.stopReason !== 'end_turn') message.push(txt(`Stopped: ${turn.stopReason}`, true));
+        transcript.push({ type: 'box', gap: 5, ...(turn.role === 'user' ? { style: 'card' } : {}), children: message });
       }
-      if (turn.text) {
-        const id = `message:${turnKey}`;
-        transcript.push({ type: 'markdown', source: bounded(turn.text, this.expanded.has(id) ? 100000 : 24000) });
-        if (turn.text.length > 24000) transcript.push(bind(id, this.expanded.has(id) ? 'Collapse long message' : 'Expand long message', () => this.toggle(id)));
-      }
-      const stored = (turn.images ?? []).map(fromStoredImage).filter(Boolean);
-      if (stored.length) transcript.push(...this.imageRows(stored, false, turnKey));
-      else if (turn.imagesPending) transcript.push(txt('Attachment preview pending session sync.', true));
-      if (turn.error) transcript.push(txt(cap(turn.error, 500)));
-      if (turn.stopReason && turn.stopReason !== 'end_turn') transcript.push(txt(`Stopped: ${turn.stopReason}`, true));
+      if (this.busy) transcript.push(txt('Working…', true));
     }
-    nodes.push({ type: 'box', id: 'transcript', grow: true, anchor: 'end', drop: true, children: transcript });
-    if (this.error) nodes.push(txt(this.error));
-    if (this.busy) nodes.push(txt('Agent is working…', true));
-    if (this.queue.length) {
-      nodes.push(txt(`Queued prompts (${this.queue.length})${this.queuePaused ? ' · paused' : ''}`, true));
-      for (const q of this.queue) nodes.push(row([txt(cap(q.payload.displayPrompt, 120)), bind(`remove-queue:${q.id}`, 'Remove', () => { this.queue = this.queue.filter(x => x.id !== q.id); this.render(); })]));
-      if (this.queuePaused && !this.busy) nodes.push(button('send-queued', 'Send next queued'));
-    }
-    if (this.reviewComments.length) for (const review of this.reviewComments) {
-      nodes.push(txt(`Review ${review.path}:${review.startLine} · ${cap(review.comment, 180)}`, true),
-        bind(`remove-review:${review.id}`, 'Remove review comment', () => { this.reviewComments = this.reviewComments.filter(x => x.id !== review.id); this.render(); }));
-    }
-    if (this.historyRefs.length) for (const ref of this.historyRefs) {
-      nodes.push(txt('History reference: ' + ref.title, true), bind(`remove-ref:${stableId(ref.sessionId, ref.agentId)}`, 'Remove reference', () => { this.historyRefs = this.historyRefs.filter(x => x.sessionId !== ref.sessionId || x.agentId !== ref.agentId); this.render(); }));
-    }
-    nodes.push({ type: 'separator' });
-    if (this.images.length) nodes.push({ type: 'box', id: 'attachment-tray', maxHeight: 160, children: this.imageRows(this.images, true) });
-    nodes.push(
-      { type: 'box', id: 'attachment-drop', drop: true, children: [
-        { type: 'input', id: `prompt-${this.inputVersion}`, multiline: true, images: true, files: true, submit: 'enter', placeholder: 'Ask Dune… paste or drop files and images', value: this.draft, disabled: this.sending },
-        row([button('attach', '+ Attach', false, this.sending), button('slash', '/ Skills', false, locked), button('review', 'Review', false, locked), button('history-ref', 'Reference', false, locked)]),
-        row([button('send', this.busy ? 'Queue' : 'Send', true, this.loading || this.sending), button('stop', 'Stop', false, !this.busy || !this.sessionId)]),
-      ]});
-    if (this.attaching) nodes.push(txt('Preparing attachments…', true));
-    if (!this.sending) for (const item of this.slashSuggestions()) nodes.push(bind(`slash-suggest:${stableId(item.name)}`, '/' + item.name.replace(/^\//, '') + (item.kind === 'skill' ? ' · Skill' : ''), () => this.insertSlash(item)));
+    nodes.push({ type: 'box', id: 'transcript', grow: true, anchor: 'end', drop: true, ...(!this.turns.length && !this.busy && !this.expanded.has('approvals') ? { align: 'center' } : {}), children: transcript });
+    if (this.error) nodes.push({ type: 'box', maxHeight: 60, children: [txt(this.error)] });
+    if (this.queue.length) nodes.push(row([
+      button('queue-menu', `${this.queue.length} queued${this.queuePaused ? ' · paused' : ''} ▾`, false, this.sending),
+      ...(this.queuePaused && !this.busy ? [button('send-queued', 'Resume')] : []),
+    ]));
+    const context = [];
+    for (const review of this.reviewComments) context.push(row([
+      txt(short(`Review ${review.path.split(/[\\/]/).at(-1)}:${review.startLine}`, 38), true),
+      bind(`remove-review:${review.id}`, '×', () => { this.reviewComments = this.reviewComments.filter(x => x.id !== review.id); this.render(); }),
+    ]));
+    for (const ref of this.historyRefs) context.push(row([
+      txt(short('Ref: ' + ref.title, 38), true),
+      bind(`remove-ref:${stableId(ref.sessionId, ref.agentId)}`, '×', () => { this.historyRefs = this.historyRefs.filter(x => x.sessionId !== ref.sessionId || x.agentId !== ref.agentId); this.render(); }),
+    ]));
+    if (context.length) nodes.push({ type: 'box', maxHeight: 80, gap: 4, children: context });
+    const suggestions = !this.sending ? this.slashSuggestions() : [];
+    if (suggestions.length) nodes.push({ type: 'box', maxHeight: 92, gap: 4, children: suggestions.map(item => bind(`slash-suggest:${stableId(item.name)}`, '/' + item.name.replace(/^\//, '') + (item.kind === 'skill' ? ' · Skill' : ''), () => this.insertSlash(item))) });
+    const agentName = AGENT_NAMES[AGENTS.indexOf(this.agent)] || 'Agent';
+    const modelName = model.availableModels?.find(m => m.value === model.modelId)?.name || model.modelName || model.modelId || 'Model';
+    const effortName = model.availableEfforts?.find(e => e.value === model.effortId)?.name || model.effortId || '';
+    const modelLabel = (this.agent === 'agy' ? 'AGY' : agentName) + ' · ' + short(modelName, 13) + (!this.busy && effortName ? ' · ' + short(effortName, 6) : '');
+    nodes.push({ type: 'box', id: 'attachment-drop', drop: true, style: 'card', gap: 6, children: [
+      ...(this.images.length ? [{ type: 'box', id: 'attachment-tray', maxHeight: 110, children: this.imageRows(this.images, true) }] : []),
+      { type: 'input', id: `prompt-${this.inputVersion}`, multiline: true, images: true, files: true, submit: 'enter', placeholder: 'Ask anything…', value: this.draft, disabled: this.sending },
+      row([
+        icon('attach', 'add', 'Attach files or images', false, this.sending),
+        { ...button('model-menu', modelLabel + ' ▾', false, locked), tooltip: agentName + ' · ' + modelName + (effortName ? ' · ' + effortName : '') + ' · Choose agent, model or reasoning' },
+        ...(this.busy ? [icon('stop', 'stop', 'Stop generation', true, !this.sessionId), icon('send', 'send', 'Queue prompt', false, this.loading || this.sending)] : [icon('send', 'send', 'Send prompt', true, this.loading || this.sending)]),
+      ]),
+      ...(this.attaching ? [txt('Preparing attachments…', true)] : []),
+    ] });
     return nodes;
   }
   render() {
@@ -887,7 +967,11 @@ export class Chat {
     if (method === 'winc/click') {
       const action = this.actions.get(params.id);
       if (action) { action(); return; }
-      if (params.id === 'retry' && !this.loading && !this.busy && !this.sending) void this.connect();
+      if (params.id === 'session-menu') void this.pickSession();
+      else if (params.id === 'model-menu') void this.pickModel();
+      else if (params.id === 'more') void this.pickMore();
+      else if (params.id === 'queue-menu') void this.pickQueue();
+      else if (params.id === 'retry' && !this.loading && !this.busy && !this.sending) void this.connect();
       else if (params.id === 'new') void this.newSession();
       else if (params.id === 'send') void this.send();
       else if (params.id === 'stop') void this.cancel();

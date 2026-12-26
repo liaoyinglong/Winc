@@ -1,170 +1,47 @@
 {
   "nodes": [
     {
-      "type": "heading",
-      "text": "Dune Chat"
-    },
-    {
-      "type": "text",
-      "text": "Connected · local duneagent · ready",
-      "muted": true
-    },
-    {
-      "type": "select",
-      "id": "agent",
-      "kind": "buttons",
-      "options": [
-        "Antigravity",
-        "Pi"
-      ],
-      "value": 1,
-      "disabled": false
-    },
-    {
-      "type": "select",
-      "id": "session",
-      "compact": true,
-      "options": [
-        "Select session…",
-        "Explore this project",
-        "Review changes"
-      ],
-      "value": 1,
-      "disabled": false
-    },
-    {
       "type": "box",
       "direction": "row",
       "gap": 6,
       "children": [
         {
           "type": "button",
-          "id": "new",
-          "text": "+ New",
+          "id": "session-menu",
+          "text": "Refactor greeting ▾",
           "primary": false,
-          "disabled": false
+          "disabled": false,
+          "tooltip": "Refactor greeting · Switch session"
+        },
+        {
+          "type": "button",
+          "id": "new",
+          "text": "New chat",
+          "primary": false,
+          "disabled": false,
+          "icon": "winc:add",
+          "compact": true,
+          "tooltip": "New chat"
         },
         {
           "type": "button",
           "id": "history",
-          "text": "History",
+          "text": "Session history",
           "primary": false,
-          "disabled": false
+          "disabled": false,
+          "icon": "winc:history",
+          "compact": true,
+          "tooltip": "Session history"
         },
         {
           "type": "button",
-          "id": "sync",
-          "text": "Sync",
+          "id": "more",
+          "text": "Chat actions · Context 4%",
           "primary": false,
-          "disabled": false
-        },
-        {
-          "type": "button",
-          "id": "delete-session",
-          "text": "Delete",
-          "primary": false,
-          "disabled": false
-        }
-      ]
-    },
-    {
-      "type": "select",
-      "id": "model",
-      "label": "Model",
-      "options": [
-        "Example Model",
-        "Fast Model"
-      ],
-      "value": 0,
-      "disabled": false
-    },
-    {
-      "type": "select",
-      "id": "effort",
-      "label": "Reasoning",
-      "kind": "buttons",
-      "options": [
-        "Low",
-        "Medium",
-        "High"
-      ],
-      "value": 1,
-      "disabled": false
-    },
-    {
-      "type": "progress",
-      "id": "context-progress",
-      "value": 0.0409375,
-      "text": "Context 4%"
-    },
-    {
-      "type": "box",
-      "direction": "row",
-      "gap": 6,
-      "children": [
-        {
-          "type": "button",
-          "id": "telemetry",
-          "text": "▾ Usage",
-          "primary": false,
-          "disabled": false
-        },
-        {
-          "type": "button",
-          "id": "retry",
-          "text": "Reconnect",
-          "primary": false,
-          "disabled": false
-        },
-        {
-          "type": "button",
-          "id": "approvals",
-          "text": "Approvals",
-          "primary": false,
-          "disabled": false
-        },
-        {
-          "type": "button",
-          "id": "editor-tab",
-          "text": "Open tab",
-          "primary": false,
-          "disabled": false
-        }
-      ]
-    },
-    {
-      "type": "text",
-      "text": "Context: 5,240 / 128,000 (4%)",
-      "muted": true
-    },
-    {
-      "type": "text",
-      "text": "In 1,240 · Out 380 · Cache 4,000",
-      "muted": true
-    },
-    {
-      "type": "text",
-      "text": "Cache hit 76% · 48.2 t/s",
-      "muted": true
-    },
-    {
-      "type": "box",
-      "direction": "row",
-      "gap": 6,
-      "children": [
-        {
-          "type": "button",
-          "id": "quota",
-          "text": "Refresh quota",
-          "primary": false,
-          "disabled": false
-        },
-        {
-          "type": "button",
-          "id": "keepalive",
-          "text": "Pause keep-alive",
-          "primary": false,
-          "disabled": false
+          "disabled": false,
+          "icon": "winc:settings",
+          "compact": true,
+          "tooltip": "Chat actions · Context 4%"
         }
       ]
     },
@@ -179,98 +56,108 @@
       "drop": true,
       "children": [
         {
-          "type": "heading",
-          "text": "You"
+          "type": "box",
+          "gap": 5,
+          "style": "card",
+          "children": [
+            {
+              "type": "text",
+              "text": "You",
+              "muted": true
+            },
+            {
+              "type": "markdown",
+              "source": "Can you extract the greeting into a small function and add a unit test?"
+            }
+          ]
         },
         {
-          "type": "markdown",
-          "source": "Explain the entry point and suggest a change."
-        },
-        {
-          "type": "heading",
-          "text": "Pi"
-        },
-        {
-          "type": "button",
-          "id": "thought:3c69f0a0feefacbc2c20",
-          "text": "▾ Thinking",
-          "primary": false,
-          "disabled": false
-        },
-        {
-          "type": "markdown",
-          "source": "Inspect the entry point, then propose a low-risk change."
-        },
-        {
-          "type": "button",
-          "id": "tools:3c69f0a0feefacbc2c20",
-          "text": "▾ Used 1 tool",
-          "primary": false,
-          "disabled": false
-        },
-        {
-          "type": "button",
-          "id": "tool:98821066517e9e1b75ab",
-          "text": "▾ Inspect short.rs · completed",
-          "primary": false,
-          "disabled": false
-        },
-        {
-          "type": "button",
-          "id": "raw:tool:98821066517e9e1b75ab",
-          "text": "Raw JSON",
-          "primary": false,
-          "disabled": false
-        },
-        {
-          "type": "text",
-          "text": "Input",
-          "muted": true
-        },
-        {
-          "type": "code",
-          "language": "json",
-          "text": "{\n  \"path\": \"/sample-project/short.rs\"\n}"
-        },
-        {
-          "type": "text",
-          "text": "Output",
-          "muted": true
-        },
-        {
-          "type": "code",
-          "language": "text",
-          "text": "fn main() { println!(\"hello\"); }"
-        },
-        {
-          "type": "button",
-          "id": "diff:tool:98821066517e9e1b75ab",
-          "text": "Open native diff · short.rs",
-          "primary": false,
-          "disabled": false
-        },
-        {
-          "type": "markdown",
-          "source": "The Rust entry point currently prints a greeting. We can extract the greeting into a small function, then test it independently."
+          "type": "box",
+          "gap": 5,
+          "children": [
+            {
+              "type": "text",
+              "text": "Pi",
+              "muted": true
+            },
+            {
+              "type": "button",
+              "id": "thought:939dccc4aabf9c06b703",
+              "text": "▸ Thinking",
+              "primary": false,
+              "disabled": false
+            },
+            {
+              "type": "button",
+              "id": "tools:939dccc4aabf9c06b703",
+              "text": "▾ Used 1 tool",
+              "primary": false,
+              "disabled": false
+            },
+            {
+              "type": "button",
+              "id": "tool:7743184fe54b0e5cb898",
+              "text": "▾ Read short.rs · completed",
+              "primary": false,
+              "disabled": false
+            },
+            {
+              "type": "button",
+              "id": "raw:tool:7743184fe54b0e5cb898",
+              "text": "Raw JSON",
+              "primary": false,
+              "disabled": false
+            },
+            {
+              "type": "text",
+              "text": "Input",
+              "muted": true
+            },
+            {
+              "type": "code",
+              "language": "json",
+              "text": "{\n  \"path\": \"/sample-project/short.rs\"\n}"
+            },
+            {
+              "type": "text",
+              "text": "Output",
+              "muted": true
+            },
+            {
+              "type": "code",
+              "language": "text",
+              "text": "fn main() { println!(\"hello\"); }"
+            },
+            {
+              "type": "button",
+              "id": "diff:tool:7743184fe54b0e5cb898",
+              "text": "Open native diff · /sample-project/short.rs",
+              "primary": false,
+              "disabled": false
+            },
+            {
+              "type": "markdown",
+              "source": "The greeting is now a small, pure function."
+            }
+          ]
         }
       ]
-    },
-    {
-      "type": "separator"
     },
     {
       "type": "box",
       "id": "attachment-drop",
       "drop": true,
+      "style": "card",
+      "gap": 6,
       "children": [
         {
           "type": "input",
-          "id": "prompt-0",
+          "id": "prompt-1",
           "multiline": true,
           "images": true,
           "files": true,
           "submit": "enter",
-          "placeholder": "Ask Dune… paste or drop files and images",
+          "placeholder": "Ask anything…",
           "value": "",
           "disabled": false
         },
@@ -282,51 +169,30 @@
             {
               "type": "button",
               "id": "attach",
-              "text": "+ Attach",
+              "text": "Attach files or images",
               "primary": false,
-              "disabled": false
+              "disabled": false,
+              "icon": "winc:add",
+              "compact": true,
+              "tooltip": "Attach files or images"
             },
             {
               "type": "button",
-              "id": "slash",
-              "text": "/ Skills",
+              "id": "model-menu",
+              "text": "Pi · Example Model · Medium ▾",
               "primary": false,
-              "disabled": false
+              "disabled": false,
+              "tooltip": "Pi · Example Model · Medium · Choose agent, model or reasoning"
             },
-            {
-              "type": "button",
-              "id": "review",
-              "text": "Review",
-              "primary": false,
-              "disabled": false
-            },
-            {
-              "type": "button",
-              "id": "history-ref",
-              "text": "Reference",
-              "primary": false,
-              "disabled": false
-            }
-          ]
-        },
-        {
-          "type": "box",
-          "direction": "row",
-          "gap": 6,
-          "children": [
             {
               "type": "button",
               "id": "send",
-              "text": "Send",
+              "text": "Send prompt",
               "primary": true,
-              "disabled": false
-            },
-            {
-              "type": "button",
-              "id": "stop",
-              "text": "Stop",
-              "primary": false,
-              "disabled": true
+              "disabled": false,
+              "icon": "winc:send",
+              "compact": true,
+              "tooltip": "Send prompt"
             }
           ]
         }

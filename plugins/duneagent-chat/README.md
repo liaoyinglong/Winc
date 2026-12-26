@@ -75,6 +75,18 @@ URLs, custom narrow-window drawer, and automatic plugin installation are not
 included. The existing native panel stays hidden if the editor cannot fit both
 minimum widths.
 
+## Conversation-first layout
+
+The header is a single compact row: current session, new chat, history, and
+actions. The independently scrolling body contains user-message cards and
+streaming native Markdown with collapsible thoughts and tool details. The fixed
+bottom composer contains the editable/selectable native input, attach icon,
+combined agent/model/reasoning picker, and send or stop/queue controls. A
+thumbnail tray is only shown when attachments exist. Commands, review context,
+history references, usage/quota, keep-alive, sync, approvals, reconnect, and
+opening an editor tab are available from the actions picker without consuming
+permanent vertical space. Queue and context controls appear only when relevant.
+
 ## Verification
 
 ```sh
@@ -83,7 +95,7 @@ WINC_SNAPSHOT_DIR=/tmp/winc-chat-snapshots cargo test --locked -p winc-app --lib
 cargo test --locked -p winc-app --lib chat_input_pastes_images_and_plain_file_paths_together
 ```
 
-Tests include actual loopback WebSocket framing against a mock daemon, real ACP
+Run `node plugins/duneagent-chat/fixtures/generate.mjs` to regenerate the native screenshot render trees from the actual Chat component. Tests include actual loopback WebSocket framing against a mock daemon, real ACP
 image blocks, mixed attachment handling, model/reasoning, tool details and
 native diff dispatch, queue, approvals and review context. Winc snapshots use
 the real CPUI renderer and actual native interaction paths with deterministic
@@ -91,5 +103,7 @@ fixture conversations; they are not live agent replies.
 
 - [Chat panel closed](../../docs/dune-chat/dune-chat-closed.png)
 - [Chat panel open with attachment](../../docs/dune-chat/dune-chat-open.png)
-- [Expanded thinking/tool details](../../docs/dune-chat/dune-chat-details.png)
+- [Expanded tool details](../../docs/dune-chat/dune-chat-details.png)
+- [Streaming response with pinned composer](../../docs/dune-chat/dune-chat-streaming.png)
+- [Native agent/model/reasoning picker](../../docs/dune-chat/dune-chat-model-menu.png)
 - [Chat editor tab](../../docs/dune-chat/dune-chat-editor-tab.png)

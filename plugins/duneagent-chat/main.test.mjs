@@ -397,3 +397,58 @@ test('slash skill reference, selected-source review and history references use e
   assert.match(args.prompt,/Referenced skills/);
   chat.resetConnection();
 });
+
+test('conversation-first layout keeps only one header and a fixed compact composer', async () => {
+  const { chat, clients } = setup(); await tick(); await chat.newSession();
+  chat.sessionConfig = { modelId:'example', availableModels:[{value:'example',name:'Example Model'}], effortId:'medium', availableEfforts:[{value:'medium',name:'Medium'}] };
+  const ws = clients[0];
+  ws.emit('daemon/userTurnAppended', { sessionId:'new', prompt:'Explain this project' });
+  ws.emit('acp/agentMessageChunk', { sessionId:'new', text:'Here is the summary.' });
+  const nodes = chat.nodes();
+  const transcript = nodes.find(n => n.id === 'transcript');
+  const composer = nodes.find(n => n.id === 'attachment-drop');
+  const flat = items => items.flatMap(n => [n, ...flat(n.children ?? [])]);
+  assert.equal(nodes.indexOf(transcript), 2);
+  assert.ok(transcript.grow && transcript.anchor === 'end');
+  assert.equal(nodes.at(-1), composer);
+  assert.ok(flat(transcript.children).some(n => n.type === 'markdown' && n.source === 'Here is the summary.'));
+  assert.ok(transcript.children.some(n => n.style === 'card'));
+  const input = composer.children.find(n => n.type === 'input');
+  assert.ok(input.multiline && input.images && input.files && input.submit === 'enter');
+  const toolbar = composer.children.find(n => n.direction === 'row');
+  assert.deepEqual(toolbar.children.map(n => n.id), ['attach','model-menu','stop','send']);
+  assert.equal(toolbar.children.at(-1).tooltip, 'Queue prompt');
+  const globalControls = flat(nodes.filter(n => n !== transcript));
+  for (const id of ['retry','quota','keepalive','sync','delete-session','review','history-ref','approvals']) assert.ok(!globalControls.some(n => n.id === id), id + ' should not consume permanent layout');
+  assert.equal(globalControls.filter(n => n.type === 'select').length, 0);
+  chat.resetConnection();
+});
+
+test('compact model picker and overflow menu reach the existing protocol actions', async () => {
+  const { chat, clients } = setup(); await tick(); await chat.newSession();
+  const ws = clients[0], rpc = ws.rpc.bind(ws);
+  chat.sessionConfig = { modelId:'m1', modelConfigId:'model', availableModels:[{value:'m1',name:'Model 1'},{value:'m2',name:'Model 2'}], effortId:'low', effortConfigId:'effort', availableEfforts:[{value:'low',name:'Low'},{value:'high',name:'High'}] };
+  ws.rpc = async (method, params) => {
+    if (method === 'config/setOption') { ws.requests.push({ method, params }); return { sessionConfig: { ...chat.sessionConfig, [params.configId === 'model' ? 'modelId' : 'effortId']: params.value } }; }
+    return rpc(method, params);
+  };
+  let opened;
+  chat.openEditor = args => { opened = args; };
+  let pick = 'Model 2', menu;
+  chat.hostRequest = async (method, params) => {
+    assert.equal(method, 'winc/showPick'); menu = params;
+    return { index: params.items.findIndex(i => i.label === pick) };
+  };
+  await chat.pickModel();
+  assert.equal(ws.requests.at(-1).params.value, 'm2');
+  pick = 'High'; await chat.pickModel();
+  assert.equal(ws.requests.at(-1).params.configId,'effort');
+  assert.equal(ws.requests.at(-1).params.value,'high');
+  pick = 'Open in editor tab'; await chat.pickMore();
+  assert.deepEqual(opened, { agent:'pi', sessionId:'new' });
+  for (const label of ['Commands and skills','Review selected editor code','Reference another session','Usage, quota and keep-alive','Project approvals','Delete current session…']) assert.ok(menu.items.some(i => i.label === label), label);
+  chat.busy = true;
+  pick = 'No choice'; await chat.pickMore();
+  assert.ok(!menu.items.some(i => i.label === 'Delete current session…'));
+  chat.resetConnection();
+});

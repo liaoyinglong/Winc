@@ -115,9 +115,80 @@ fn dune_chat_launcher_and_native_right_panel() {
         PageState::Ready(_)
     ));
     assert!(app.layout.plugin_panel.w > 0.0 && app.layout.editor.w > 0.0);
+    paint(&mut app);
     shoot_if_asked(&mut app, "dune-chat-open");
+    let transcript = app
+        .page_drop_rect(doc, "transcript")
+        .expect("conversation drop target");
+    let composer = app
+        .page_drop_rect(doc, "attachment-drop")
+        .expect("composer drop target");
+    assert!(
+        transcript.h > app.layout.plugin_panel.h * 0.55,
+        "chat must dominate the panel: {transcript:?}, composer {composer:?}, panel {:?}",
+        app.layout.plugin_panel
+    );
+    assert!(
+        transcript.y + transcript.h <= composer.y + 1.0,
+        "composer must be below chat"
+    );
+    assert!(
+        app.hits
+            .plugin_page
+            .iter()
+            .any(|(_, hit)| hit.doc == doc && hit.id.as_ref() == "send"),
+        "send control visible"
+    );
+    let model_button = app
+        .hits
+        .plugin_page
+        .iter()
+        .position(|(_, hit)| hit.doc == doc && hit.id.as_ref() == "model-menu")
+        .expect("compact model and agent picker");
+    let model_rect = app.hits.plugin_page[model_button].0;
+    click(
+        &mut app,
+        (
+            model_rect.x + model_rect.w / 2.0,
+            model_rect.y + model_rect.h / 2.0,
+        ),
+    );
+    // The real JS component's picker parameters are generated with the fixture.
+    let picker =
+        Json::parse(&std::fs::read_to_string(source.join("fixtures/model-menu.json")).unwrap())
+            .unwrap();
+    app.code_message(
+        id,
+        &request(super::text("model-picker"), "winc/showPick", picker),
+    );
+    assert!(app.overlays.picker.open && app.overlays.picker.plugin().is_some());
+    shoot_if_asked(&mut app, "dune-chat-model-menu");
+    app.picker_accept();
+    assert!(!app.overlays.picker.open);
     render_fixture(&mut app, doc, "chat", "details");
     shoot_if_asked(&mut app, "dune-chat-details");
+    render_fixture(&mut app, doc, "chat", "streaming");
+    paint(&mut app);
+    assert!(
+        app.hits
+            .plugin_page
+            .iter()
+            .any(|(_, hit)| hit.doc == doc && hit.id.as_ref() == "stop"),
+        "stop control visible while streaming"
+    );
+    let button_rect = |key| {
+        app.hits
+            .plugin_page
+            .iter()
+            .find(|(_, hit)| hit.doc == doc && hit.id.as_ref() == key)
+            .unwrap()
+            .0
+    };
+    assert!(
+        (button_rect("stop").y - button_rect("send").y).abs() < 1.0,
+        "streaming controls should stay on one line"
+    );
+    shoot_if_asked(&mut app, "dune-chat-streaming");
     let open = launcher(&app);
     assert!(
         app.layout
@@ -143,7 +214,7 @@ fn dune_chat_launcher_and_native_right_panel() {
     );
     let tab = app.editor.active().unwrap().id;
     assert_eq!(app.plugin_page(tab).unwrap().page, "chat-tab");
-    render_fixture(&mut app, tab, "chat-tab", "panel");
+    render_fixture(&mut app, tab, "chat-tab", "editor-tab");
     shoot_if_asked(&mut app, "dune-chat-editor-tab");
     delete_for_test(&dir).unwrap();
 }
