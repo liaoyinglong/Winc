@@ -120,6 +120,7 @@ const NOTIFICATIONS: &[(&str, Handler)] = &[
     ("winc/setDirty", super::saving::set_dirty),
     ("winc/openUrl", open_url),
     ("winc/openFile", open_file),
+    ("winc/openPage", open_page),
     ("winc/setInput", set_input),
     ("winc/setColors", set_colors),
     ("winc/setStatus", status::set_status),
@@ -332,6 +333,10 @@ pub(super) enum Inbound {
     OpenUrl {
         /// 地址。
         url: String,
+    },
+    /// 打开本插件声明的页面（须有近期用户操作）。
+    OpenPage {
+        page: String,
     },
     /// 在编辑器中打开的文件。
     OpenFile {
@@ -858,6 +863,21 @@ fn open_url(params: &Json) -> Result<Inbound, Reason> {
     }
     Ok(Inbound::OpenUrl {
         url: url.to_owned(),
+    })
+}
+
+/// 读取 `winc/openPage`，只能引用插件自己声明的页面。
+fn open_page(params: &Json) -> Result<Inbound, Reason> {
+    let page = params
+        .get("page")
+        .and_then(Json::as_str)
+        .filter(|page| valid_id(page))
+        .ok_or(Reason::BadParams {
+            method: "winc/openPage",
+            field: "page",
+        })?;
+    Ok(Inbound::OpenPage {
+        page: page.to_owned(),
     })
 }
 

@@ -450,6 +450,7 @@ fn kind(item: &Json, id: Option<&str>, reader: &mut Reader) -> Option<NodeKind> 
                 enter_submits: false,
                 keys: InputKeys::default(),
                 images: false,
+                files: false,
             })
         }
         "link" => {
@@ -523,6 +524,7 @@ fn kind(item: &Json, id: Option<&str>, reader: &mut Reader) -> Option<NodeKind> 
                 enter_submits: multiline && field("submit") == "enter",
                 keys: controls::input_keys(item)?,
                 images: flag(item, "images"),
+                files: flag(item, "files"),
             })
         }
         "box" => {

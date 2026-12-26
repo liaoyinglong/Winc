@@ -1,0 +1,26 @@
+name: Dune Chat adapter
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'plugins/duneagent-chat/**'
+      - '.github/workflows/dune-chat.yml'
+  push:
+    branches: [dev]
+    paths:
+      - 'plugins/duneagent-chat/**'
+      - '.github/workflows/dune-chat.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: node --test plugins/duneagent-chat/main.test.mjs

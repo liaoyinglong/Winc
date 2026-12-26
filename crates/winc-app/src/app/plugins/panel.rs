@@ -157,7 +157,7 @@ impl App {
     /// 面板里页面占据的区域：整张面板卡片，顶栏右端有窗口按钮时去掉按钮所在的一行。
     pub(crate) fn panel_page_area(&self) -> Rect {
         let card = self.layout.plugin_panel;
-        let top = if self.layout.controls.w > 0.0 {
+        let top = if self.layout.controls.w > 0.0 || self.panel_header_button().is_some() {
             TOP_BAR
         } else {
             0.0

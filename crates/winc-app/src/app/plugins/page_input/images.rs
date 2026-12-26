@@ -16,6 +16,7 @@ const MAX_PASTED_PIXELS: usize = 8_000_000;
 #[derive(Default)]
 pub(in crate::app::plugins) struct Paste {
     images: Vec<(&'static str, Vec<u8>)>,
+    paths: Vec<PathBuf>,
     large: bool,
 }
 
@@ -67,10 +68,19 @@ impl App {
                     self.notify(NoticeKind::Warning, t!("plugin-page-image-too-large"));
                 }
                 if let Some(edit) = position {
-                    let apply = !paste.large && paste.images.is_empty();
+                    let apply = !paste.large && paste.images.is_empty() && paste.paths.is_empty();
                     if let Some(value) = self.finish_paste(doc, id, edit, apply) {
                         return Some(value);
                     }
+                }
+                if !paste.paths.is_empty() {
+                    deliver(
+                        self,
+                        PageEvent::Drop {
+                            id: id.to_owned(),
+                            paths: paste.paths,
+                        },
+                    );
                 }
                 for (mime, data) in paste.images {
                     deliver(
@@ -149,18 +159,22 @@ fn read_image(path: &Path) -> Option<Result<(&'static str, Vec<u8>), ()>> {
 }
 
 impl Paste {
-    fn collect(&mut self, files: &[PathBuf], image: Option<ClipImage>) {
+    fn collect(&mut self, files: &[PathBuf], image: Option<ClipImage>, paths: bool) {
         for path in user_files::usable(files) {
             match read_image(&path) {
                 Some(Ok(image)) => self.images.push(image),
                 Some(Err(())) => self.large = true,
-                None => continue,
+                None => {
+                    if paths {
+                        self.paths.push(path);
+                    }
+                }
             }
             if self.images.len() == MAX_PASTED {
-                return;
+                break;
             }
         }
-        if !self.images.is_empty() || self.large {
+        if !self.images.is_empty() || !self.paths.is_empty() || self.large {
             return;
         }
         let Some(image) = image else { return };
@@ -194,6 +208,7 @@ impl App {
         else {
             return false;
         };
+        let accepts_paths = page.accepts_pasted_paths(id);
         let (plugin, id) = (page.plugin.clone(), id.clone());
         let mut files = self.clipboard.files();
         files.truncate(user_files::MAX_CANDIDATES);
@@ -224,7 +239,7 @@ impl App {
         };
         self.prepare_page_files(plugin, doc, id, true, fallback.as_deref(), move || {
             let mut paste = Paste::default();
-            paste.collect(&files, image);
+            paste.collect(&files, image, accepts_paths);
             Content::Paste(paste)
         });
         true
