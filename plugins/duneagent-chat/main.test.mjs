@@ -202,6 +202,11 @@ test('pasted image is a real ACP ContentBlock, with inline token and retained hi
   assert.equal(prompt.params.displayPrompt, '[#image1]');
   assert.deepEqual(prompt.params.prompt, [{ type: 'text', text: '[#image1]' }, { type: 'image', mimeType: 'image/png', data: tinyPng }]);
   assert.equal(chat.images.length, 0);
+  assert.equal(chat.turns[0].imagesPending, true);
+  assert.equal(chat.turns[0].images, undefined);
+  clients[0].emit('daemon/sessionsUpdated', { sessions: [{ id: 'new', turns: [
+    { id: 'u', role: 'user', text: '[#image1]', images: [{ token: '[#image1]', dataUrl: 'data:image/png;base64,' + tinyPng }] }
+  ] }] });
   assert.equal(chat.turns[0].images[0].dataUrl, 'data:image/png;base64,' + tinyPng);
   chat.resetConnection();
 });
@@ -300,6 +305,58 @@ test('explicit queue submits next prompt only after previous turn completes', as
   assert.equal(chat.queue.length, 0);
   assert.equal(clients[0].requests.filter(r => r.method === 'prompt/send').length, 2);
   assert.equal(clients[0].requests.at(-1).params.displayPrompt, 'second');
+  chat.resetConnection();
+});
+test('queued and sibling-view images never borrow the current draft thumbnail', async () => {
+  const { chat, clients } = setup();
+  const sibling = setup();
+  await tick();
+  await chat.send('first');
+  await sibling.chat.newSession();
+  // A different valid one-pixel PNG with a different byte payload.
+  const imageB = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  chat.handle('winc/paste', { page: 'chat', tab: 12, id: `prompt-${chat.inputVersion}`, mime: 'image/png', data: tinyPng });
+  assert.equal(chat.images[0].token, '[#image1]');
+  await chat.send();
+  assert.equal(chat.queue.length, 1);
+  chat.handle('winc/paste', { page: 'chat', tab: 12, id: `prompt-${chat.inputVersion}`, mime: 'image/png', data: imageB });
+  sibling.chat.handle('winc/paste', { page: 'chat', tab: 12, id: `prompt-${sibling.chat.inputVersion}`, mime: 'image/png', data: imageB });
+  assert.equal(chat.images[0].token, '[#image1]');
+  assert.equal(sibling.chat.images[0].token, '[#image1]');
+  clients[0].emit('acp/turnFinished', { sessionId: 'new', stopReason: 'end_turn' });
+  clearTimeout(chat.queueTimer);
+  await chat.sendQueued();
+  const request = clients[0].requests.at(-1);
+  assert.equal(request.params.prompt[1].data, tinyPng);
+  assert.equal(chat.queue.length, 0);
+  sibling.clients[0].emit('daemon/userTurnAppended', { sessionId: 'new', prompt: '[#image1]' });
+  for (const view of [chat, sibling.chat]) {
+    assert.equal(view.turns.at(-1).imagesPending, true);
+    assert.equal(view.turns.at(-1).images, undefined);
+    assert.equal(view.images[0].data, imageB);
+  }
+  const sessions = [{ id: 'new', turns: [{ id: 'u', role: 'user', text: '[#image1]', images: [
+    { token: '[#image1]', dataUrl: 'data:image/png;base64,' + tinyPng }
+  ] }] }];
+  clients[0].emit('daemon/sessionsUpdated', { sessions });
+  sibling.clients[0].emit('daemon/sessionsUpdated', { sessions });
+  for (const view of [chat, sibling.chat]) {
+    assert.equal(view.turns.at(-1).images[0].dataUrl, 'data:image/png;base64,' + tinyPng);
+    assert.equal(view.images[0].data, imageB);
+    view.resetConnection();
+  }
+});
+test('rejected queued send preserves the queue and pauses automatic dispatch', async () => {
+  const { chat, clients } = setup(); await tick();
+  await chat.send('first'); await chat.send('second');
+  const ws = clients[0], prior = ws.rpc.bind(ws);
+  ws.rpc = (method, params) => method === 'prompt/send' ? Promise.resolve({ ok: false }) : prior(method, params);
+  ws.emit('acp/turnFinished', { sessionId:'new', stopReason:'end_turn' });
+  clearTimeout(chat.queueTimer);
+  await chat.sendQueued();
+  assert.equal(chat.queue.length, 1);
+  assert.equal(chat.queuePaused, true);
+  assert.match(chat.error, /did not accept/);
   chat.resetConnection();
 });
 test('approval list is project-scoped and requires an explicit confirmation', async () => {

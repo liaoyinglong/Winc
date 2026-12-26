@@ -462,8 +462,12 @@ export class Chat {
     if (type === 'daemon/keepaliveCapped') { this.error = 'Keep-alive reached its limit.'; this.render(); return; }
 
     if (type === 'daemon/userTurnAppended') {
-      const images = imageBlocks(payload.prompt, this.images).map(i => ({ token: i.token, name: i.name, dataUrl: `data:${i.mimeType};base64,${i.data}` }));
-      this.turns.push({ id: randomUUID(), role: 'user', text: payload.prompt, createdAt: payload.timestamp, images });
+      // This broadcast carries only display text, not the image bytes or the
+      // sender's panel ID. A queued prompt or another view can reuse the same
+      // image token as our current draft. Never guess its thumbnail from local
+      // attachments; use the daemon's authoritative persisted turn instead.
+      this.turns.push({ id: randomUUID(), role: 'user', text: payload.prompt, createdAt: payload.timestamp,
+        imagesPending: /\[#image\d+\]/.test(payload.prompt ?? '') });
       this.busy = true;
     } else if (type === 'acp/agentMessageChunk' || type === 'acp/agentThoughtChunk' || type === 'acp/toolCall') {
       let turn = this.turns.at(-1);
@@ -654,7 +658,7 @@ export class Chat {
     if (!this.sessionId || this.attaching || this.sending || this.status !== 'connected') return;
     const text = String(value).trim();
     if (!text || this.queue.length >= 10) return;
-    this.queue.push({ id: randomUUID(), sessionId: this.sessionId, agent: this.agent, workspace: this.cwd, payload: this.preparePrompt(text, imageBlocks(text, this.images)), images: imageBlocks(text, this.images) });
+    this.queue.push({ id: randomUUID(), sessionId: this.sessionId, agent: this.agent, workspace: this.cwd, payload: this.preparePrompt(text, imageBlocks(text, this.images)) });
     this.draft = ''; this.images = []; this.reviewComments = []; this.historyRefs = []; ++this.inputVersion;
     this.render();
   }
@@ -668,8 +672,11 @@ export class Chat {
     const generation = this.epoch;
     this.busy = this.sending = true; this.queuePaused = false; this.render();
     try {
-      await this.request('prompt/send', { sessionId: first.sessionId, ...first.payload });
-      if (generation === this.epoch) this.queue.shift();
+      const sent = await this.request('prompt/send', { sessionId: first.sessionId, ...first.payload });
+      if (generation === this.epoch) {
+        if (!sent?.ok) throw new Error('Dune did not accept the queued prompt.');
+        this.queue.shift();
+      }
     } catch (err) {
       if (generation === this.epoch) {
         // The daemon may have accepted the request before disconnecting; do not retry automatically.
@@ -788,6 +795,7 @@ export class Chat {
       }
       const stored = (turn.images ?? []).map(fromStoredImage).filter(Boolean);
       if (stored.length) transcript.push(...this.imageRows(stored, false, turnKey));
+      else if (turn.imagesPending) transcript.push(txt('Attachment preview pending session sync.', true));
       if (turn.error) transcript.push(txt(cap(turn.error, 500)));
       if (turn.stopReason && turn.stopReason !== 'end_turn') transcript.push(txt(`Stopped: ${turn.stopReason}`, true));
     }

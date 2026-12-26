@@ -33,7 +33,10 @@ Reinstall the updated local plugin folder when updating the fork.
   works normally.
 - Preview/remove images before sending; deleting their token also removes the
   corresponding payload. The daemon stores its usual image tokens and persisted
-  thumbnails. No automatic file-content upload for ordinary paths.
+  thumbnails. During live streaming, the text-only daemon event shows a neutral
+  pending preview until the authoritative session history supplies image bytes;
+  queued prompts and other views never borrow an unsent draft thumbnail. No
+  automatic file-content upload for ordinary paths.
 - The prototype has explicit safety/memory bounds: 2.8 MB per image, at most
   eight images and 12 MB total per prompt. Unsupported image formats remain
   path references or display an error. Oversized images are rejected clearly.
