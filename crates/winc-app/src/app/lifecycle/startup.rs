@@ -72,6 +72,7 @@ impl App {
             },
             config,
             plugins: None,
+            dune: dune::DuneState::default(),
             plugin_runtime: Default::default(),
             page_waits: Default::default(),
             state: State::default(),

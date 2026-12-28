@@ -784,6 +784,7 @@ impl App {
                 self.poll_lsp_places();
             }
             UserEvent::Lsp(wake) => self.poll_lsp(Some(wake)),
+            UserEvent::Dune => self.poll_dune(),
             UserEvent::LspTask(task) => self.lsp_task(*task),
             UserEvent::LspInstallChecked(result) => self.lsp_installed(&result),
             UserEvent::ConfigChecked(id, checked) => self.config_checked(id, checked, false),

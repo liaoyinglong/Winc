@@ -217,6 +217,16 @@ impl App {
             self.input.taps = Default::default();
         }
         let (x, y) = self.pointer.mouse;
+        // 原生 Dune Chat 面板接收滚轮。
+        if !self.covered_by_overlay(x, y) && self.dune.open && self.dune.rect.contains(x, y) {
+            let dy = match delta {
+                MouseScrollDelta::LineDelta(_, lines) => lines * 24.0,
+                MouseScrollDelta::PixelDelta(pos) => pos.y as f32,
+            };
+            if self.dune_scroll(x, y, dy) {
+                return;
+            }
+        }
         // 可以滚动的语言提示卡片在鼠标下：滚动卡片，卡片保持显示。触控板的手势只在开始于卡片上时
         // 滚动卡片：开始于别处的手势（含惯性滚动）途中，卡片可能出现在指针下。
         let covered = self.covered_by_overlay(x, y);

@@ -33,6 +33,7 @@ mod controls;
 mod dialog;
 mod diff;
 mod drag;
+mod dune;
 mod editor;
 mod fields;
 mod find_bar;
@@ -271,6 +272,9 @@ fn draw_contents(app: &mut App, frame: &mut Frame<'_>) {
     app.draw_panes(|app, front| draw_pane(app, frame, front));
     if !partial || frame.damaged(layout.plugin_panel) {
         plugin_page::draw_plugin_panel(app, frame);
+    }
+    if !partial || frame.damaged(app.dune.rect) {
+        dune::draw_dune_panel(app, frame);
     }
     if !partial {
         app.finish_page_frame();

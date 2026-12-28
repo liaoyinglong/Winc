@@ -1132,6 +1132,19 @@ fn draw_plugin_panel_toggles(
     hits: &mut Vec<(Rect, StatusItem)>,
 ) {
     let p = &*app.palette;
+    // 原生 Dune Chat 开关按钮
+    let dune_label = "Dune";
+    let dune_w = frame.measure(Font::ui(app.fonts.ui_small), dune_label) + 14.0;
+    if *right - dune_w - 4.0 >= min_x {
+        let pill = Rect::new(*right - dune_w, bar.y + 3.0, dune_w, (bar.h - 6.0).max(14.0));
+        *right = pill.x - 4.0;
+        let item = StatusItem::Dune;
+        let hovered = app.pointer.hover == Hover::Status(item);
+        draw_button(frame, p, pill, bar, hovered, app.dune.open);
+        let color = if app.dune.open || hovered { p.text } else { p.text_muted };
+        ui_text_small(frame, app, pill.x + 7.0, pill, dune_label, color, bar);
+        hits.push((pill.intersect(bar), item));
+    }
     for at in (0..app.plugin_panel_page_count()).rev() {
         let Some((pill, center)) = icon_slot_min(bar, right, 1.0, min_x) else {
             break;

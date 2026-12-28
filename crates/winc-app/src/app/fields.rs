@@ -93,7 +93,9 @@ impl App {
             | Focus::PanelPage
             | Focus::DockPage
             | Focus::SectionPage(_)
-            | Focus::Debug => None,
+            | Focus::Debug
+            | Focus::DuneComposer
+            | Focus::DuneReviewDraft => None,
         }
     }
 

@@ -8,6 +8,7 @@ pub(crate) mod animation;
 pub(crate) mod bar_buttons;
 pub(crate) mod debug;
 pub(crate) mod diff;
+pub(crate) mod dune;
 pub(crate) mod editor;
 mod fields;
 mod focus;
@@ -169,6 +170,8 @@ pub enum UserEvent {
     Lsp(u64),
     /// 后台完成服务器查找、项目估算或进程采样。
     LspTask(Box<lsp::Background>),
+    /// 原生 Dune Chat 后台 WebSocket 线程有新事件。
+    Dune,
     /// 终端安装结束后，在原主机重新检查语言服务器。
     LspInstallChecked(lsp::Installed),
 
@@ -745,6 +748,11 @@ enum Drag {
         start: f32,
         size: f32,
     },
+    /// 拖动编辑区与原生 Dune Chat 面板之间的间距。
+    DunePanelDivider {
+        start: f32,
+        size: f32,
+    },
     /// 拖动 Git 面板的上沿：按下时的纵坐标、面板当时的高度（逻辑像素）。
     GitPanelDivider {
         start: f32,
@@ -962,6 +970,8 @@ pub struct App {
     pub config: Config,
     /// 本窗口的插件状态，模块关闭时为空。
     pub(crate) plugins: Option<Box<plugins::Plugins>>,
+    /// 原生 Dune Chat 右侧面板状态。
+    pub(crate) dune: dune::DuneState,
     /// 插件命令运行记录与机密缓存。
     pub(crate) plugin_runtime: plugins::PluginRuntime,
     /// 等插件读好之后换成文件页面的文本标签。

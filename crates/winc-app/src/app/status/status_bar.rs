@@ -35,6 +35,8 @@ pub enum StatusItem {
     Branch,
     /// 插件面板页面的开关，值为页面在面板页面中的序号（每个面板页面一个，在终端开关左边）。
     PluginPanel(u16),
+    /// 原生 Dune Chat 右侧面板开关。
+    Dune,
     /// 调试会话活跃或构建中时的状态入口：点击重新呼出调试面板。
     Debug,
     /// 后台检查找到了新版本：点击打开更新窗口。
@@ -65,6 +67,9 @@ impl App {
     pub(in crate::app) fn open_status_menu(&mut self, item: StatusItem) {
         if let StatusItem::PluginPanel(at) = item {
             return self.toggle_plugin_panel_button(at);
+        }
+        if item == StatusItem::Dune {
+            return self.toggle_dune_panel();
         }
         if item == StatusItem::Debug {
             return self.show_debug_tab();
@@ -120,6 +125,7 @@ impl App {
                 StatusItem::Position
                 | StatusItem::Branch
                 | StatusItem::PluginPanel(_)
+                | StatusItem::Dune
                 | StatusItem::Debug
                 | StatusItem::Update
                 | StatusItem::Remote

@@ -404,6 +404,8 @@ impl App {
             Target::Breakpoint(line) => Hover::Breakpoint(line),
             Target::TerminalDivider(dock) => Hover::TerminalDivider(dock),
             Target::PluginPanelDivider => Hover::PluginPanelDivider,
+            Target::DunePanelDivider => Hover::PluginPanelDivider,
+            Target::DunePanel => Hover::None,
             Target::GitPanel(hit) => Hover::GitPanel(hit),
             Target::OutlineDivider => Hover::OutlineDivider,
             Target::SectionDivider(index) => Hover::SectionDivider(index),
@@ -806,6 +808,12 @@ impl App {
         if l.plugin_panel_divider.contains(x, y) {
             return Target::PluginPanelDivider;
         }
+        if self.dune.divider.contains(x, y) {
+            return Target::DunePanelDivider;
+        }
+        if self.dune.open && self.dune.rect.contains(x, y) {
+            return Target::DunePanel;
+        }
         if l.split_divider.contains(x, y) {
             return Target::SplitDivider;
         }
@@ -825,7 +833,7 @@ impl App {
             return Target::TerminalListEdge(group);
         }
         // 插件面板在顶栏所在的一行里也不拖动窗口。
-        if y < TOP_BAR_END && !l.plugin_panel.contains(x, y) {
+        if y < TOP_BAR_END && !l.plugin_panel.contains(x, y) && !self.dune.rect.contains(x, y) {
             // 前台以外窗格的标签栏控件：按下时先切换到该窗格（见 `on_mouse_down`）。
             if self.background_tab_controls().any(|r| r.contains(x, y)) {
                 return Target::Blocked;
@@ -1519,6 +1527,10 @@ pub(super) enum Target {
     TerminalDivider(crate::app::terminal::Dock),
     /// 编辑区与插件面板之间的间距。
     PluginPanelDivider,
+    /// 编辑区与原生 Dune Chat 面板之间的间距。
+    DunePanelDivider,
+    /// 原生 Dune Chat 面板内部。
+    DunePanel,
     /// Git 面板中可点击的位置。
     GitPanel(crate::app::git::panel::PanelHit),
     /// 文件视图中大纲标题行的上沿。

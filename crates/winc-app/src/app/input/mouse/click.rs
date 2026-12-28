@@ -1137,6 +1137,13 @@ impl App {
                 let size = self.layout.plugin_panel.w;
                 self.pointer.drag = Drag::PluginPanelDivider { start: x, size };
             }
+            Target::DunePanelDivider => {
+                let size = self.dune.rect.w;
+                self.pointer.drag = Drag::DunePanelDivider { start: x, size };
+            }
+            Target::DunePanel => {
+                let _ = self.dune_click(x, y);
+            }
             Target::TerminalDivider(dock) => {
                 // 最大化、还原途中按下时停在终点，从当前大小开始拖。
                 self.terminal.dock_mut(dock).grow = None;

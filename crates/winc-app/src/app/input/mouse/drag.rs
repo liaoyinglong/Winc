@@ -38,6 +38,7 @@ impl App {
         let prev_hover = self.pointer.hover;
         self.follow_pointer(x, y);
         if moved {
+            self.dune_hover(x, y);
             self.select_hovered_place();
             self.restart_blame_hover(prev_hover != self.pointer.hover);
         }
@@ -356,6 +357,7 @@ impl App {
                 self.request_redraw();
             }
             Drag::PluginPanelDivider { start, size } => self.drag_plugin_panel(size - (x - start)),
+            Drag::DunePanelDivider { start, size } => self.drag_dune_panel(size - (x - start)),
             Drag::MarkdownTocDivider { start, size } => {
                 self.drag_markdown_toc(size + (x - start));
             }

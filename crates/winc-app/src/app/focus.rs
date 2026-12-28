@@ -79,6 +79,10 @@ pub enum Focus {
     SectionPage(winc_editor::DocumentId),
     /// 调试面板或问题面板最大化时占位，避免按键与输入法写入被遮挡的编辑区。
     Debug,
+    /// 原生 Dune Chat 面板底部输入框。
+    DuneComposer,
+    /// 原生 Dune Chat Review Center 评论输入框。
+    DuneReviewDraft,
 }
 
 impl Focus {

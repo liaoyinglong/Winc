@@ -304,6 +304,7 @@ impl App {
             Focus::PanelPage => self.on_key_panel_page(event),
             Focus::DockPage => self.on_key_dock_page(event),
             Focus::SectionPage(doc) => self.on_key_section_page(doc, event),
+            Focus::DuneComposer | Focus::DuneReviewDraft => self.on_key_dune(event, cmd),
             Focus::Debug => {}
         }
     }

@@ -203,6 +203,7 @@ impl Hover {
                         | StatusItem::Lsp
                         | StatusItem::Remote
                         | StatusItem::PluginPanel(_)
+                        | StatusItem::Dune
                         | StatusItem::Plugin(_)
                 )
                 | Hover::StatusMessage
