@@ -13,8 +13,16 @@ pub enum MenuTarget {
     ),
     /// 页面文字所在的标签和可选的输入框内容版本。
     PageCopy(DocumentId, Option<u64>),
-    /// 插件页面下拉菜单的标签、标识、打开时的选项和选中项。
-    PageSelect(DocumentId, String, std::sync::Arc<[String]>, Option<u16>),
+    /// 插件页面上右键点中的图片。
+    PageImage(DocumentId, crate::app::plugins::pages::MediaSource),
+    /// 插件页面下拉菜单的标签、标识、打开时的选项、可选分组名和选中项。
+    PageSelect(
+        DocumentId,
+        String,
+        std::sync::Arc<[String]>,
+        Option<std::sync::Arc<[Option<String>]>>,
+        Option<u16>,
+    ),
     /// 点击插件的标注后弹出的菜单。
     PluginNotes(std::sync::Arc<crate::app::plugins::code::NoteMenu>),
     /// 插件列表顶部的「添加插件」菜单。
@@ -207,6 +215,10 @@ pub enum MenuTarget {
     DebugVariable(String),
     /// 终端面板标签栏上可选的 shell。
     TerminalShells,
+    /// 辅助栏右上角「⋯」更多菜单：所在的停靠面板和当前显示的辅助标签。
+    TerminalMore(crate::app::terminal::Dock, Option<crate::app::AuxTab>),
+    /// 右侧窄栏竖向模式下顶栏左侧弹出的终端会话列表。
+    TerminalPicker,
     /// 弹出菜单时的仓库和选区，后续刷新不改变命令目标。
     CommitFile(PathBuf, Vec<PathBuf>),
     /// 提交视图改动列表里的一个分组标题行（勾选式下管理自定义变更列表）：仓库根目录与分组。

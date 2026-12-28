@@ -39,10 +39,11 @@ impl App {
             return None;
         }
         let wide = matches!(&page.state, PageState::Ready(tree) if tree.wide);
-        let (_, width) = page_column(area, wide);
+        let (_, width) = page_column(area, wide, page.panel);
         let inline =
             self.shown_panel_page() == Some(doc) && self.panel_inline_header_width().is_some();
-        Some([width, (area.h - page_pad(page, inline) * 2.0).max(0.0)])
+        let (pad_top, pad_bottom) = page_pad(page, inline);
+        Some([width, (area.h - pad_top - pad_bottom).max(0.0)])
     }
 
     /// 记下页面 `doc` 现在的尺寸，随后发出的 `winc/pageOpened` 或 `winc/pageMoved` 带上它。

@@ -95,6 +95,14 @@ impl Setting {
 }
 
 impl Setting {
+    /// 是否为字重设置：除加减按钮外，还可以点击数值直接输入。
+    pub fn is_font_weight(self) -> bool {
+        matches!(
+            self,
+            Setting::FontWeight | Setting::EditorFontWeight | Setting::TerminalFontWeight
+        )
+    }
+
     /// 返回设置项右侧的控件种类。
     pub fn control(self) -> SettingControl {
         match self {
@@ -110,6 +118,7 @@ impl Setting {
             | Setting::MarkdownFont => SettingControl::Font,
             Setting::EditorSize
             | Setting::EditorLineHeight
+            | Setting::MouseWheelSpeed
             | Setting::EditorFontWeight
             | Setting::UiSize
             | Setting::FontWeight
@@ -170,6 +179,7 @@ impl Setting {
             | Setting::ItalicComments
             | Setting::WheelZoom
             | Setting::HttpResponseBeside
+            | Setting::OpenPlacesBeside
             | Setting::Outline
             | Setting::LineNumbers
             | Setting::DiffInline
@@ -213,6 +223,7 @@ impl Setting {
             | Setting::GitModule
             | Setting::ProxyGit
             | Setting::ProxyAi
+            | Setting::Telemetry
             | Setting::GitConfirmPush
             | Setting::GitRememberCredentials
             | Setting::GitTrustAllRepositories
@@ -235,6 +246,7 @@ impl Setting {
             | Setting::Plugin(_)
             | Setting::PluginHeader(_)
             | Setting::PluginFilePage(..)
+            | Setting::PluginOwnSettings(_)
             | Setting::RemoteRememberPasswords
             | Setting::RemoteGitIdentity
             | Setting::TerminalCursorBlinking

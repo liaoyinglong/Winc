@@ -1,6 +1,6 @@
 //! 管理本机安装的插件及其在各窗口的启用状态。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use winc_backend::fs;
@@ -52,6 +52,7 @@ pub(in crate::app) mod problems;
 mod provides;
 mod reads;
 mod registry;
+mod risks;
 
 /// 插件命令运行记录与机密缓存（独立于插件模块开关存续）。
 #[derive(Default)]
@@ -118,6 +119,7 @@ pub(crate) use interface::{
 pub(in crate::app) use interface::{PickedItem, PluginTarget};
 pub(crate) use official::{CatalogScope, OfficialInstalls, OfficialOutcome, native_debugger};
 pub(in crate::app) use official::{official_debugger, official_debuggers};
+pub use risks::RiskProceed;
 pub use sources::PluginFound;
 pub use updates::PluginUpdateReport;
 pub use user_snippets::SnippetFiles;
@@ -568,8 +570,6 @@ pub(crate) struct Plugins {
     images: page_images::PageImages,
     timers: page_input::timers::Timers,
     user_snippets: user_snippets::UserSnippets,
-    /// 本窗口中用户为各语言切换的自动换行，键为语言标识。
-    wraps: BTreeMap<&'static str, bool>,
     /// 本窗口当前的项目开启提示；同一路径的新一轮请求持有不同的实例。
     project_prompts: BTreeMap<PathBuf, Arc<ProjectPluginPrompt>>,
     permission_prompts: BTreeMap<PathBuf, std::sync::Weak<PermissionPrompt>>,
@@ -578,6 +578,10 @@ pub(crate) struct Plugins {
     discover: Option<Box<discover::DiscoverMenu>>,
     /// 最近一次查找得到的 WSL 或远端主机上用户的主目录，用于把路径写短。
     discover_home: Option<(winc_editor::format::ToolPlace, String)>,
+    /// 本会话已弹窗提示过阻止状态的恶意插件标识。
+    risk_warned: BTreeSet<String>,
+    /// 是否有举报请求正在后台提交。
+    report_busy: bool,
 }
 
 impl Plugins {
@@ -783,6 +787,10 @@ impl App {
         self.notify_deferred_permissions();
         self.forget_plugin_log_tabs();
         self.refresh_plugins();
+        if self.plugins_enabled() {
+            self.refresh_risk_feed(false);
+            self.enforce_installed_risks();
+        }
         if self.overlays.picker.open && self.picker_lists_commands() {
             self.picker_refresh();
         }
@@ -875,6 +883,7 @@ impl App {
             .plugins
             .as_ref()
             .and_then(|_| program_platform(self.plugin_folder()));
+        let config = settings::project::config(&self.config, &self.state, self.editor.root());
         if let Some(plugins) = &mut self.plugins {
             plugins.on.clear();
             if let Some(catalog) = &plugins.catalog {
@@ -888,7 +897,7 @@ impl App {
                 }));
             }
             let (mut active, notes, syntax) =
-                Contributions::collect(plugins, &self.config, &self.state, platform);
+                Contributions::collect(plugins, &config, &self.state, platform);
             syntax::WindowSyntax::apply(
                 &mut plugins.syntax,
                 syntax,
@@ -1079,15 +1088,17 @@ impl App {
                     details.push(notice.clone());
                     page.problems.push(notice);
                 }
+                if !plugin.development
+                    && let Some(risk) =
+                        risks::match_installed(&manifest.id, self.state.plugin_source(&manifest.id))
+                {
+                    let notice = t!("settings-plugin-risk-detail", reason = risk.reason.as_str());
+                    details.push(notice.clone());
+                    page.problems.push(notice);
+                }
                 if plugin.owns_values() {
-                    let saved = self.config.plugins_settings.get(&manifest.id);
-                    page.changed = manifest.settings.iter().any(|setting| {
-                        if setting.is_secret() {
-                            let state = self.plugin_secret_state(&manifest.id, &setting.key);
-                            return state == secrets::SecretState::Set;
-                        }
-                        setting.value(saved) != &setting.default
-                    });
+                    page.own = self.own_plugin_values(&manifest.id).is_some();
+                    page.changed = self.plugin_settings_changed(manifest);
                 }
                 page.description.clone_from(&manifest.description);
                 if !manifest.description.is_empty() {
@@ -1200,10 +1211,43 @@ impl App {
     }
 
     pub(super) fn set_plugin(&mut self, index: usize, on: bool) {
-        if on && self.plugins.as_ref().and_then(|p| p.on.get(index)) == Some(&PluginStatus::Revoked)
-        {
-            self.notify(NoticeKind::Warning, t!("settings-plugin-blocked"));
-            return;
+        if on {
+            let revoked =
+                self.plugins.as_ref().and_then(|p| p.on.get(index)) == Some(&PluginStatus::Revoked);
+            let risk = self.plugin_at(index).and_then(|plugin| {
+                if plugin.development {
+                    return None;
+                }
+                let manifest = plugin.manifest.as_ref().ok()?;
+                let hit =
+                    risks::match_installed(&manifest.id, self.state.plugin_source(&manifest.id))?;
+                Some((
+                    manifest.id.clone(),
+                    plugin.name().to_owned(),
+                    plugin.folder.clone(),
+                    hit,
+                ))
+            });
+            if let Some((id, name, folder, hit)) = risk {
+                if hit.action == risks::RiskAction::Block {
+                    self.show_risk_blocked_installed(&name, &hit.reason, folder);
+                    return;
+                }
+                if !revoked {
+                    self.show_risk_warning_dialog(
+                        &name,
+                        &hit.reason,
+                        false,
+                        false,
+                        RiskProceed::EnableInstalled { index, id },
+                    );
+                    return;
+                }
+            }
+            if revoked {
+                self.notify(NoticeKind::Warning, t!("settings-plugin-blocked"));
+                return;
+            }
         }
         let Some(plugin) = self.plugin_at(index) else {
             return;
@@ -1300,9 +1344,11 @@ impl App {
             );
             return;
         }
-        let message = t!("settings-plugin-consent-title", name = plugin.name());
         let source = self.state.plugin_source(&approval.id);
-        let source = source.map(|source| source.url.as_str());
+        let message = match source.is_some_and(official::is_ours) {
+            true => t!("settings-plugin-enable", name = plugin.name()),
+            false => t!("settings-plugin-consent-title", name = plugin.name()),
+        };
         let (lines, programs) = self.plugin_provides_parts(plugin);
         // 启动程序的插件须勾选确认才能开启，只提供声明式内容的插件直接确认。
         let runs = provides::runs_programs(&approval.permissions);

@@ -52,6 +52,7 @@ impl App {
             Setting::ItalicComments => self.italic_comments(),
             Setting::WheelZoom => self.config.wheel_zoom != Some(false),
             Setting::HttpResponseBeside => self.config.http_split_response == Some(true),
+            Setting::OpenPlacesBeside => self.config.open_places_beside != Some(false),
             Setting::Outline => self.config.outline != Some(false),
             Setting::LineNumbers => self.line_numbers_shown(),
             Setting::DiffInline => self.config.diff_inline == Some(true),
@@ -98,6 +99,7 @@ impl App {
             Setting::GitModule => self.git_enabled(),
             Setting::ProxyGit => self.config.network_proxy_git != Some(false),
             Setting::ProxyAi => self.config.network_proxy_ai != Some(false),
+            Setting::Telemetry => self.config.telemetry_enabled != Some(false),
             Setting::GitConfirmPush => self.config.git_confirm_push != Some(false),
             Setting::GitRememberCredentials => self.config.git_remember_credentials != Some(false),
             Setting::GitTrustAllRepositories => {
@@ -120,6 +122,7 @@ impl App {
             Setting::PluginsModule => self.plugins_enabled(),
             Setting::PluginCheckUpdates => self.config.plugins_check_updates != Some(false),
             Setting::Plugin(index) | Setting::PluginHeader(index) => self.plugin_on(index),
+            Setting::PluginOwnSettings(plugin) => self.plugin_settings_own(plugin),
             Setting::PluginFilePage(_, row) => (self.settings.listed.plugin_file_page(row))
                 .is_some_and(|line| self.state.file_page_on(&line.plugin, &line.page)),
             Setting::PluginValue(..) => {
@@ -250,6 +253,7 @@ impl App {
             Setting::ItalicComments => self.config.editor_italic_comments = Some(on),
             Setting::WheelZoom => self.config.wheel_zoom = Some(on),
             Setting::HttpResponseBeside => self.config.http_split_response = Some(on),
+            Setting::OpenPlacesBeside => self.config.open_places_beside = Some(on),
             Setting::Outline => self.config.outline = Some(on),
             Setting::LineNumbers => self.config.line_numbers = Some(on),
             Setting::DiffInline => self.config.diff_inline = Some(on),
@@ -308,6 +312,10 @@ impl App {
                 self.config.network_proxy_ai = Some(on);
                 winc_editor::proxy::configure(&self.config);
             }
+            Setting::Telemetry => {
+                self.config.telemetry_enabled = Some(on);
+                crate::telemetry::set_enabled(on);
+            }
             Setting::GitConfirmPush => self.config.git_confirm_push = Some(on),
             Setting::GitRememberCredentials => {
                 self.config.git_remember_credentials = Some(on);
@@ -341,6 +349,7 @@ impl App {
             Setting::Plugin(index) | Setting::PluginHeader(index) => {
                 return self.set_plugin(index, on);
             }
+            Setting::PluginOwnSettings(plugin) => return self.set_plugin_settings_own(plugin, on),
             Setting::PluginFilePage(_, row) => return self.set_file_page_on(row, on),
             Setting::PluginValue(..) => {
                 return self.set_plugin_value(setting, winc_config::Json::Bool(on));

@@ -204,7 +204,7 @@ impl App {
         })? + gap.map_or(8.0, f32::from) * (children.len() - 1) as f32;
         let (launcher, _) = self.panel_header_button_rect()?;
         let card = self.layout.plugin_panel;
-        let (left, width) = crate::plugin_page::page_column(card, tree.wide);
+        let (left, width) = crate::plugin_page::page_column(card, tree.wide, true);
         let room = (launcher.x - winc_theme::TAB_GAP - left).min(width).floor();
         (room >= minimum).then_some(room)
     }
