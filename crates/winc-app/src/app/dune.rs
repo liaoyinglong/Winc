@@ -62,6 +62,8 @@ pub(crate) struct ReviewDraftState {
     pub editing: bool,
     /// 光标在 `comment.comment` 中的字节偏移。
     pub cursor: usize,
+    /// 选区锚点在 `comment.comment` 中的字节偏移。
+    pub anchor: usize,
 }
 
 /// 排队等待发送的提示词。
@@ -118,8 +120,32 @@ pub(crate) struct DuneMenu {
     pub title: String,
     /// 菜单项列表。
     pub items: Vec<DuneMenuItem>,
-    /// 当前键盘高亮索引。
+    /// 当前键盘高亮索引（指向过滤后的列表）。
     pub selected: usize,
+    /// 实时搜索过滤关键字。
+    pub filter: String,
+}
+
+impl DuneMenu {
+    /// 返回匹配当前过滤词的原始菜单项索引。
+    pub(crate) fn filtered_indices(&self) -> Vec<usize> {
+        let q = self.filter.trim().to_lowercase();
+        if q.is_empty() {
+            return (0..self.items.len()).collect();
+        }
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                item.label.to_lowercase().contains(&q)
+                    || item
+                        .detail
+                        .as_deref()
+                        .is_some_and(|d| d.to_lowercase().contains(&q))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
 }
 
 /// 待处理的 RPC 回调类型。
@@ -157,6 +183,11 @@ pub(crate) enum DuneAction {
     CloseMenu,
     MenuSelect(usize),
     SwitchAgent(AgentId),
+    OpenSessionOnAgent {
+        agent: AgentId,
+        session_id: String,
+    },
+    CopyText(String),
     SelectSession(String),
     DeleteCurrentSession,
     ConfirmDeleteSession,
@@ -266,6 +297,9 @@ pub(crate) struct DuneState {
     // 输入与草稿
     pub draft: String,
     pub draft_cursor: usize,
+    pub draft_anchor: usize,
+    pub draft_input_rect: Rect,
+    pub draft_line_ranges: Vec<(usize, usize)>,
     pub slash_popup: SlashPopup,
     pub images: Vec<ImageAttachment>,
     pub history_refs: Vec<HistorySessionRef>,
@@ -328,6 +362,9 @@ impl Default for DuneState {
             approvals_loaded: false,
             draft: String::new(),
             draft_cursor: 0,
+            draft_anchor: 0,
+            draft_input_rect: Rect::default(),
+            draft_line_ranges: Vec::new(),
             slash_popup: SlashPopup::default(),
             images: Vec::new(),
             history_refs: Vec::new(),
@@ -484,6 +521,8 @@ impl App {
         self.dune.turns.clear();
         self.dune.draft.clear();
         self.dune.draft_cursor = 0;
+        self.dune.draft_anchor = 0;
+        self.dune.draft_line_ranges.clear();
         self.dune.slash_popup = SlashPopup::default();
         self.dune.images.clear();
         self.dune.history_refs.clear();
@@ -735,6 +774,7 @@ impl App {
                         if self.dune.draft.trim() == submitted_draft {
                             self.dune.draft.clear();
                             self.dune.draft_cursor = 0;
+                            self.dune.draft_anchor = 0;
                             self.dune.images.clear();
                             self.dune.expanded_images.clear();
                             self.dune.slash_popup = SlashPopup::default();
@@ -816,7 +856,10 @@ impl App {
                             } else if s.agent_id == self.dune.agent {
                                 DuneAction::SelectSession(s.session_id)
                             } else {
-                                DuneAction::SwitchAgent(s.agent_id)
+                                DuneAction::OpenSessionOnAgent {
+                                    agent: s.agent_id,
+                                    session_id: s.session_id,
+                                }
                             };
                             DuneMenuItem {
                                 label: cap_tail(&s.title, 80),
@@ -833,6 +876,7 @@ impl App {
                         },
                         items,
                         selected: 0,
+                        filter: String::new(),
                     });
                 }
                 Err(err) => self.dune.error = cap_tail(&err, 500),

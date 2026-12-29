@@ -1,8 +1,9 @@
-//! Dune Chat 面板的键盘输入、斜杠补全导航、点击与滚轮处理。
+//! Dune Chat 面板的键盘输入、选区、IME 提交、图片粘贴、斜杠补全导航、点击与滚轮处理。
 
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, NamedKey};
 
+use winc_dune::attachments::{append_reference, attach_image, base64_encode, image_mime, MAX_IMAGE_BYTES};
 use winc_dune::slash::{
     apply_slash_insertion, builtin_slash_commands, detect_slash_trigger,
     filter_and_rank_slash_items,
@@ -11,8 +12,16 @@ use winc_dune::slash::{
 use super::super::{App, Focus};
 use super::{DuneAction, SLASH_VISIBLE_MAX};
 
-fn prev_char_boundary(s: &str, pos: usize) -> usize {
+fn clamp_boundary(s: &str, pos: usize) -> usize {
     let mut p = pos.min(s.len());
+    while p > 0 && !s.is_char_boundary(p) {
+        p -= 1;
+    }
+    p
+}
+
+fn prev_char_boundary(s: &str, pos: usize) -> usize {
+    let mut p = clamp_boundary(s, pos);
     if p == 0 {
         return 0;
     }
@@ -24,7 +33,7 @@ fn prev_char_boundary(s: &str, pos: usize) -> usize {
 }
 
 fn next_char_boundary(s: &str, pos: usize) -> usize {
-    let mut p = pos.min(s.len());
+    let mut p = clamp_boundary(s, pos);
     if p >= s.len() {
         return s.len();
     }
@@ -35,29 +44,57 @@ fn next_char_boundary(s: &str, pos: usize) -> usize {
     p
 }
 
-fn delete_prev_char(s: &mut String, cursor: &mut usize) {
-    let cur = (*cursor).min(s.len());
+fn sel_range(s: &str, anchor: usize, cursor: usize) -> (usize, usize) {
+    let a = clamp_boundary(s, anchor);
+    let c = clamp_boundary(s, cursor);
+    if a <= c { (a, c) } else { (c, a) }
+}
+
+fn delete_selection(s: &mut String, anchor: &mut usize, cursor: &mut usize) -> bool {
+    let (lo, hi) = sel_range(s, *anchor, *cursor);
+    if lo == hi {
+        return false;
+    }
+    s.drain(lo..hi);
+    *anchor = lo;
+    *cursor = lo;
+    true
+}
+
+fn delete_prev_char(s: &mut String, anchor: &mut usize, cursor: &mut usize) {
+    if delete_selection(s, anchor, cursor) {
+        return;
+    }
+    let cur = clamp_boundary(s, *cursor);
     if cur == 0 {
         return;
     }
     let prev = prev_char_boundary(s, cur);
     s.drain(prev..cur);
     *cursor = prev;
+    *anchor = prev;
 }
 
-fn delete_next_char(s: &mut String, cursor: &mut usize) {
-    let cur = (*cursor).min(s.len());
+fn delete_next_char(s: &mut String, anchor: &mut usize, cursor: &mut usize) {
+    if delete_selection(s, anchor, cursor) {
+        return;
+    }
+    let cur = clamp_boundary(s, *cursor);
     if cur >= s.len() {
         return;
     }
     let next = next_char_boundary(s, cur);
     s.drain(cur..next);
+    *anchor = cur;
+    *cursor = cur;
 }
 
-fn insert_text_at(s: &mut String, cursor: &mut usize, text: &str) {
-    let cur = (*cursor).min(s.len());
-    s.insert_str(cur, text);
-    *cursor = cur + text.len();
+fn replace_sel_with(s: &mut String, anchor: &mut usize, cursor: &mut usize, text: &str) {
+    let (lo, hi) = sel_range(s, *anchor, *cursor);
+    s.replace_range(lo..hi, text);
+    let next = lo + text.len();
+    *cursor = next;
+    *anchor = next;
 }
 
 impl App {
@@ -126,8 +163,110 @@ impl App {
         let (new_draft, new_caret) = apply_slash_insertion(&self.dune.draft, &trigger, &item);
         self.dune.draft = new_draft;
         self.dune.draft_cursor = new_caret;
+        self.dune.draft_anchor = new_caret;
         self.dune.slash_popup.open = false;
         self.dune.slash_popup.items.clear();
+        true
+    }
+
+    /// 接收来自系统 IME 或原生文本输入的提交字符串。
+    pub(in crate::app) fn dune_commit_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let cleaned = text.replace("\r\n", "\n").replace('\r', "\n");
+        if let Some(menu) = self.dune.menu.as_mut() {
+            menu.filter.push_str(&cleaned.replace('\n', ""));
+            menu.selected = 0;
+            self.request_redraw();
+            return;
+        }
+        if self.focus == Focus::DuneReviewDraft {
+            if let Some(d) = self.dune.review_draft.as_mut() {
+                replace_sel_with(&mut d.comment.comment, &mut d.anchor, &mut d.cursor, &cleaned);
+            }
+        } else {
+            replace_sel_with(
+                &mut self.dune.draft,
+                &mut self.dune.draft_anchor,
+                &mut self.dune.draft_cursor,
+                &cleaned,
+            );
+            self.dune.images.retain(|i| self.dune.draft.contains(&i.token));
+            self.dune_update_slash_popup();
+        }
+        self.request_redraw();
+    }
+
+    fn dune_move_vertical(&mut self, delta: isize, extend: bool) {
+        let ranges = &self.dune.draft_line_ranges;
+        if ranges.len() <= 1 {
+            let next = if delta < 0 { 0 } else { self.dune.draft.len() };
+            self.dune.draft_cursor = next;
+            if !extend {
+                self.dune.draft_anchor = next;
+            }
+            return;
+        }
+        let cur = clamp_boundary(&self.dune.draft, self.dune.draft_cursor);
+        let line_idx = ranges
+            .iter()
+            .position(|&(s, e)| cur >= s && cur <= e)
+            .unwrap_or(ranges.len() - 1);
+        let target_idx = (line_idx as isize + delta).clamp(0, ranges.len() as isize - 1) as usize;
+        if target_idx == line_idx {
+            let next = if delta < 0 { 0 } else { self.dune.draft.len() };
+            self.dune.draft_cursor = next;
+            if !extend {
+                self.dune.draft_anchor = next;
+            }
+            return;
+        }
+        let (ls, _) = ranges[line_idx];
+        let col_chars = self.dune.draft[ls..cur].chars().count();
+        let (ts, te) = ranges[target_idx];
+        let next = self.dune.draft[ts..te]
+            .char_indices()
+            .nth(col_chars)
+            .map_or(te, |(off, _)| ts + off);
+        self.dune.draft_cursor = clamp_boundary(&self.dune.draft, next);
+        if !extend {
+            self.dune.draft_anchor = self.dune.draft_cursor;
+        }
+    }
+
+    /// 尝试从剪贴板粘贴 PNG 图片附件，成功返回 `true`。
+    fn dune_try_paste_image(&mut self) -> bool {
+        let Some(png) = self.clipboard.png() else {
+            return false;
+        };
+        if png.len() > MAX_IMAGE_BYTES {
+            self.dune.error = "Image exceeds 2.8 MB limit.".to_owned();
+            return true;
+        }
+        let Some(mime) = image_mime(&png) else {
+            return false;
+        };
+        let b64 = base64_encode(&png);
+        let size = png.len();
+        match attach_image(
+            &self.dune.images,
+            &self.dune.draft,
+            mime,
+            b64,
+            "Pasted image".to_owned(),
+            size,
+        ) {
+            Ok(att) => {
+                let new_draft = append_reference(&self.dune.draft, &att.token);
+                self.dune.draft_cursor = new_draft.len();
+                self.dune.draft_anchor = new_draft.len();
+                self.dune.draft = new_draft;
+                self.dune.images.push(att);
+                self.dune_update_slash_popup();
+            }
+            Err(err) => self.dune.error = err,
+        }
         true
     }
 
@@ -139,30 +278,86 @@ impl App {
         let shift = self.pointer.modifiers.shift_key();
         let review_mode = self.focus == Focus::DuneReviewDraft;
 
-        // 1. 弹出菜单优先响应方向键 / 回车 / Esc。
-        if let Some(menu) = self.dune.menu.as_mut() {
+        // IME 正在组字时，忽略回车/退格等控制键以免误提交。
+        if !self.ime.field_preedit.is_empty() {
+            return;
+        }
+
+        // 1. 弹出菜单优先响应实时搜索过滤、方向键、回车、Esc。
+        if self.dune.menu.is_some() {
             match &event.logical_key {
                 Key::Named(NamedKey::Escape) => {
-                    self.dune.menu = None;
+                    if let Some(menu) = self.dune.menu.as_mut()
+                        && !menu.filter.is_empty()
+                    {
+                        menu.filter.clear();
+                        menu.selected = 0;
+                    } else {
+                        self.dune.menu = None;
+                    }
                     self.request_redraw();
                     return;
                 }
-                Key::Named(NamedKey::ArrowDown) if !menu.items.is_empty() => {
-                    menu.selected = (menu.selected + 1) % menu.items.len();
+                Key::Named(NamedKey::ArrowDown) => {
+                    if let Some(menu) = self.dune.menu.as_mut() {
+                        let count = menu.filtered_indices().len();
+                        if count > 0 {
+                            menu.selected = (menu.selected + 1) % count;
+                        }
+                    }
                     self.request_redraw();
                     return;
                 }
-                Key::Named(NamedKey::ArrowUp) if !menu.items.is_empty() => {
-                    menu.selected = (menu.selected + menu.items.len() - 1) % menu.items.len();
+                Key::Named(NamedKey::ArrowUp) => {
+                    if let Some(menu) = self.dune.menu.as_mut() {
+                        let count = menu.filtered_indices().len();
+                        if count > 0 {
+                            menu.selected = (menu.selected + count - 1) % count;
+                        }
+                    }
+                    self.request_redraw();
+                    return;
+                }
+                Key::Named(NamedKey::Backspace) => {
+                    if let Some(menu) = self.dune.menu.as_mut() {
+                        menu.filter.pop();
+                        menu.selected = 0;
+                    }
                     self.request_redraw();
                     return;
                 }
                 Key::Named(NamedKey::Enter) => {
-                    let sel = menu.selected;
-                    self.dune_dispatch_action(DuneAction::MenuSelect(sel));
+                    let target_idx = self.dune.menu.as_ref().and_then(|menu| {
+                        let filtered = menu.filtered_indices();
+                        filtered.get(menu.selected).copied()
+                    });
+                    if let Some(idx) = target_idx {
+                        self.dune_dispatch_action(DuneAction::MenuSelect(idx));
+                    }
                     return;
                 }
-                _ => {}
+                Key::Named(NamedKey::Space) if !cmd => {
+                    if let Some(menu) = self.dune.menu.as_mut() {
+                        menu.filter.push(' ');
+                        menu.selected = 0;
+                    }
+                    self.request_redraw();
+                    return;
+                }
+                _ => {
+                    if !cmd
+                        && let Some(text) = event.text.as_deref()
+                        && !text.is_empty()
+                        && text.chars().all(|c| !c.is_control())
+                    {
+                        if let Some(menu) = self.dune.menu.as_mut() {
+                            menu.filter.push_str(text);
+                            menu.selected = 0;
+                        }
+                        self.request_redraw();
+                        return;
+                    }
+                }
             }
         }
 
@@ -194,18 +389,32 @@ impl App {
             }
         }
 
-        // 3. 粘贴（Cmd/Ctrl+V）与清空（Cmd/Ctrl+A + Backspace）。
+        // 3. 剪贴板操作（Cmd/Ctrl + V / C / X / A）。
         if cmd && let Key::Character(ch) = &event.logical_key {
             let lower = ch.to_ascii_lowercase();
             if lower == "v" {
+                if !review_mode && self.dune_try_paste_image() {
+                    self.request_redraw();
+                    return;
+                }
                 if let Some(text) = self.clipboard_text() {
                     let cleaned = text.replace("\r\n", "\n").replace('\r', "\n");
                     if review_mode {
                         if let Some(d) = self.dune.review_draft.as_mut() {
-                            insert_text_at(&mut d.comment.comment, &mut d.cursor, &cleaned);
+                            replace_sel_with(
+                                &mut d.comment.comment,
+                                &mut d.anchor,
+                                &mut d.cursor,
+                                &cleaned,
+                            );
                         }
                     } else {
-                        insert_text_at(&mut self.dune.draft, &mut self.dune.draft_cursor, &cleaned);
+                        replace_sel_with(
+                            &mut self.dune.draft,
+                            &mut self.dune.draft_anchor,
+                            &mut self.dune.draft_cursor,
+                            &cleaned,
+                        );
                         self.dune.images.retain(|i| self.dune.draft.contains(&i.token));
                         self.dune_update_slash_popup();
                     }
@@ -213,27 +422,68 @@ impl App {
                 }
                 return;
             }
-            if lower == "c" {
-                let text = if review_mode {
-                    self.dune
-                        .review_draft
-                        .as_ref()
-                        .map(|d| d.comment.comment.clone())
-                        .unwrap_or_default()
+            if lower == "c" || lower == "x" {
+                let is_cut = lower == "x";
+                let copied = if review_mode {
+                    if let Some(d) = self.dune.review_draft.as_mut() {
+                        let (lo, hi) = sel_range(&d.comment.comment, d.anchor, d.cursor);
+                        let text = if lo == hi {
+                            d.comment.comment.clone()
+                        } else {
+                            d.comment.comment[lo..hi].to_owned()
+                        };
+                        if is_cut {
+                            if lo == hi {
+                                d.comment.comment.clear();
+                                d.anchor = 0;
+                                d.cursor = 0;
+                            } else {
+                                delete_selection(&mut d.comment.comment, &mut d.anchor, &mut d.cursor);
+                            }
+                        }
+                        text
+                    } else {
+                        String::new()
+                    }
                 } else {
-                    self.dune.draft.clone()
+                    let (lo, hi) =
+                        sel_range(&self.dune.draft, self.dune.draft_anchor, self.dune.draft_cursor);
+                    let text = if lo == hi {
+                        self.dune.draft.clone()
+                    } else {
+                        self.dune.draft[lo..hi].to_owned()
+                    };
+                    if is_cut {
+                        if lo == hi {
+                            self.dune.draft.clear();
+                            self.dune.draft_anchor = 0;
+                            self.dune.draft_cursor = 0;
+                        } else {
+                            delete_selection(
+                                &mut self.dune.draft,
+                                &mut self.dune.draft_anchor,
+                                &mut self.dune.draft_cursor,
+                            );
+                        }
+                        self.dune.images.retain(|i| self.dune.draft.contains(&i.token));
+                        self.dune_update_slash_popup();
+                    }
+                    text
                 };
-                if !text.is_empty() {
-                    self.set_clipboard(text, false);
+                if !copied.is_empty() {
+                    self.set_clipboard(copied, false);
                 }
+                self.request_redraw();
                 return;
             }
             if lower == "a" {
                 if review_mode {
                     if let Some(d) = self.dune.review_draft.as_mut() {
+                        d.anchor = 0;
                         d.cursor = d.comment.comment.len();
                     }
                 } else {
+                    self.dune.draft_anchor = 0;
                     self.dune.draft_cursor = self.dune.draft.len();
                 }
                 self.request_redraw();
@@ -257,13 +507,23 @@ impl App {
                 if review_mode {
                     if shift {
                         if let Some(d) = self.dune.review_draft.as_mut() {
-                            insert_text_at(&mut d.comment.comment, &mut d.cursor, "\n");
+                            replace_sel_with(
+                                &mut d.comment.comment,
+                                &mut d.anchor,
+                                &mut d.cursor,
+                                "\n",
+                            );
                         }
                     } else {
                         self.dune_save_review_draft();
                     }
                 } else if shift {
-                    insert_text_at(&mut self.dune.draft, &mut self.dune.draft_cursor, "\n");
+                    replace_sel_with(
+                        &mut self.dune.draft,
+                        &mut self.dune.draft_anchor,
+                        &mut self.dune.draft_cursor,
+                        "\n",
+                    );
                     self.dune_update_slash_popup();
                 } else {
                     self.dune_send();
@@ -272,10 +532,14 @@ impl App {
             Key::Named(NamedKey::Backspace) => {
                 if review_mode {
                     if let Some(d) = self.dune.review_draft.as_mut() {
-                        delete_prev_char(&mut d.comment.comment, &mut d.cursor);
+                        delete_prev_char(&mut d.comment.comment, &mut d.anchor, &mut d.cursor);
                     }
                 } else {
-                    delete_prev_char(&mut self.dune.draft, &mut self.dune.draft_cursor);
+                    delete_prev_char(
+                        &mut self.dune.draft,
+                        &mut self.dune.draft_anchor,
+                        &mut self.dune.draft_cursor,
+                    );
                     self.dune.images.retain(|i| self.dune.draft.contains(&i.token));
                     self.dune_update_slash_popup();
                 }
@@ -283,22 +547,40 @@ impl App {
             Key::Named(NamedKey::Delete) => {
                 if review_mode {
                     if let Some(d) = self.dune.review_draft.as_mut() {
-                        delete_next_char(&mut d.comment.comment, &mut d.cursor);
+                        delete_next_char(&mut d.comment.comment, &mut d.anchor, &mut d.cursor);
                     }
                 } else {
-                    delete_next_char(&mut self.dune.draft, &mut self.dune.draft_cursor);
+                    delete_next_char(
+                        &mut self.dune.draft,
+                        &mut self.dune.draft_anchor,
+                        &mut self.dune.draft_cursor,
+                    );
                     self.dune.images.retain(|i| self.dune.draft.contains(&i.token));
                     self.dune_update_slash_popup();
                 }
+            }
+            Key::Named(NamedKey::ArrowUp) if !review_mode => {
+                self.dune_move_vertical(-1, shift);
+                self.dune_update_slash_popup();
+            }
+            Key::Named(NamedKey::ArrowDown) if !review_mode => {
+                self.dune_move_vertical(1, shift);
+                self.dune_update_slash_popup();
             }
             Key::Named(NamedKey::ArrowLeft) => {
                 if review_mode {
                     if let Some(d) = self.dune.review_draft.as_mut() {
                         d.cursor = prev_char_boundary(&d.comment.comment, d.cursor);
+                        if !shift {
+                            d.anchor = d.cursor;
+                        }
                     }
                 } else {
                     self.dune.draft_cursor =
                         prev_char_boundary(&self.dune.draft, self.dune.draft_cursor);
+                    if !shift {
+                        self.dune.draft_anchor = self.dune.draft_cursor;
+                    }
                     self.dune_update_slash_popup();
                 }
             }
@@ -306,10 +588,16 @@ impl App {
                 if review_mode {
                     if let Some(d) = self.dune.review_draft.as_mut() {
                         d.cursor = next_char_boundary(&d.comment.comment, d.cursor);
+                        if !shift {
+                            d.anchor = d.cursor;
+                        }
                     }
                 } else {
                     self.dune.draft_cursor =
                         next_char_boundary(&self.dune.draft, self.dune.draft_cursor);
+                    if !shift {
+                        self.dune.draft_anchor = self.dune.draft_cursor;
+                    }
                     self.dune_update_slash_popup();
                 }
             }
@@ -317,9 +605,15 @@ impl App {
                 if review_mode {
                     if let Some(d) = self.dune.review_draft.as_mut() {
                         d.cursor = 0;
+                        if !shift {
+                            d.anchor = 0;
+                        }
                     }
                 } else {
                     self.dune.draft_cursor = 0;
+                    if !shift {
+                        self.dune.draft_anchor = 0;
+                    }
                     self.dune_update_slash_popup();
                 }
             }
@@ -327,19 +621,35 @@ impl App {
                 if review_mode {
                     if let Some(d) = self.dune.review_draft.as_mut() {
                         d.cursor = d.comment.comment.len();
+                        if !shift {
+                            d.anchor = d.cursor;
+                        }
                     }
                 } else {
                     self.dune.draft_cursor = self.dune.draft.len();
+                    if !shift {
+                        self.dune.draft_anchor = self.dune.draft_cursor;
+                    }
                     self.dune_update_slash_popup();
                 }
             }
             Key::Named(NamedKey::Space) if !cmd => {
                 if review_mode {
                     if let Some(d) = self.dune.review_draft.as_mut() {
-                        insert_text_at(&mut d.comment.comment, &mut d.cursor, " ");
+                        replace_sel_with(
+                            &mut d.comment.comment,
+                            &mut d.anchor,
+                            &mut d.cursor,
+                            " ",
+                        );
                     }
                 } else {
-                    insert_text_at(&mut self.dune.draft, &mut self.dune.draft_cursor, " ");
+                    replace_sel_with(
+                        &mut self.dune.draft,
+                        &mut self.dune.draft_anchor,
+                        &mut self.dune.draft_cursor,
+                        " ",
+                    );
                     self.dune_update_slash_popup();
                 }
             }
@@ -351,10 +661,20 @@ impl App {
                 {
                     if review_mode {
                         if let Some(d) = self.dune.review_draft.as_mut() {
-                            insert_text_at(&mut d.comment.comment, &mut d.cursor, text);
+                            replace_sel_with(
+                                &mut d.comment.comment,
+                                &mut d.anchor,
+                                &mut d.cursor,
+                                text,
+                            );
                         }
                     } else {
-                        insert_text_at(&mut self.dune.draft, &mut self.dune.draft_cursor, text);
+                        replace_sel_with(
+                            &mut self.dune.draft,
+                            &mut self.dune.draft_anchor,
+                            &mut self.dune.draft_cursor,
+                            text,
+                        );
                         self.dune_update_slash_popup();
                     }
                 }
@@ -381,6 +701,25 @@ impl App {
         }
         if self.dune.menu.is_some() {
             self.dune.menu = None;
+            self.request_redraw();
+            return true;
+        }
+        // 点击 Composer 输入框内：把光标定位到点击的行。
+        if self.dune.draft_input_rect.contains(x, y) && !self.dune.draft_line_ranges.is_empty() {
+            let rel_y = (y - self.dune.draft_input_rect.y).max(0.0);
+            let row = ((rel_y / 20.0).floor() as usize).min(self.dune.draft_line_ranges.len() - 1);
+            let (ls, le) = self.dune.draft_line_ranges[row];
+            let line_len = self.dune.draft[ls..le].chars().count();
+            let rel_x = (x - self.dune.draft_input_rect.x).max(0.0);
+            let approx_char = ((rel_x / 7.2).round() as usize).min(line_len);
+            let pos = self.dune.draft[ls..le]
+                .char_indices()
+                .nth(approx_char)
+                .map_or(le, |(off, _)| ls + off);
+            self.dune.draft_cursor = clamp_boundary(&self.dune.draft, pos);
+            self.dune.draft_anchor = self.dune.draft_cursor;
+            self.dune_update_slash_popup();
+            self.set_focus(Focus::DuneComposer);
             self.request_redraw();
             return true;
         }
@@ -415,7 +754,12 @@ impl App {
             return false;
         }
         if self.dune.slash_popup.open && !self.dune.slash_popup.items.is_empty() {
-            let max_off = self.dune.slash_popup.items.len().saturating_sub(SLASH_VISIBLE_MAX);
+            let max_off = self
+                .dune
+                .slash_popup
+                .items
+                .len()
+                .saturating_sub(SLASH_VISIBLE_MAX);
             if dy > 0.0 && self.dune.slash_popup.scroll_offset > 0 {
                 self.dune.slash_popup.scroll_offset -= 1;
             } else if dy < 0.0 && self.dune.slash_popup.scroll_offset < max_off {

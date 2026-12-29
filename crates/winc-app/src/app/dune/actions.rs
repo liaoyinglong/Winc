@@ -156,6 +156,7 @@ impl App {
         if trimmed == "/new" && self.dune.review_comments.is_empty() && !self.dune.busy {
             self.dune.draft.clear();
             self.dune.draft_cursor = 0;
+            self.dune.draft_anchor = 0;
             self.dune.slash_popup.open = false;
             self.dune_new_session();
             return;
@@ -269,6 +270,7 @@ impl App {
         });
         self.dune.draft.clear();
         self.dune.draft_cursor = 0;
+        self.dune.draft_anchor = 0;
         self.dune.images.clear();
         self.dune.review_comments.clear();
         self.dune.history_refs.clear();
@@ -452,6 +454,7 @@ impl App {
             },
             editing: false,
             cursor: 0,
+            anchor: 0,
         });
         self.dune.view = DuneView::Review;
         self.dune.error.clear();
@@ -500,6 +503,7 @@ impl App {
                         Ok(att) => {
                             let new_draft = append_reference(&self.dune.draft, &att.token);
                             self.dune.draft_cursor = new_draft.len();
+                            self.dune.draft_anchor = new_draft.len();
                             self.dune.draft = new_draft;
                             self.dune.images.push(att);
                         }
@@ -510,6 +514,7 @@ impl App {
                     let formatted = format_path(&p);
                     let new_draft = append_reference(&self.dune.draft, &formatted);
                     self.dune.draft_cursor = new_draft.len();
+                    self.dune.draft_anchor = new_draft.len();
                     self.dune.draft = new_draft;
                 }
                 Err(err) => self.dune.error = err,
@@ -545,6 +550,7 @@ impl App {
             title: "Chat sessions".to_owned(),
             items,
             selected: 0,
+            filter: String::new(),
         });
     }
 
@@ -596,6 +602,7 @@ impl App {
             title: "Agent, model and reasoning".to_owned(),
             items,
             selected,
+            filter: String::new(),
         });
     }
 
@@ -657,6 +664,7 @@ impl App {
             title: "Chat actions".to_owned(),
             items,
             selected: 0,
+            filter: String::new(),
         });
     }
 
@@ -724,6 +732,7 @@ impl App {
             title: "Usage and quota".to_owned(),
             items,
             selected: 0,
+            filter: String::new(),
         });
     }
 
@@ -747,6 +756,7 @@ impl App {
             title: "Queued prompts".to_owned(),
             items,
             selected: 0,
+            filter: String::new(),
         });
     }
 
@@ -777,6 +787,7 @@ impl App {
             title: "Commands and skills".to_owned(),
             items,
             selected: 0,
+            filter: String::new(),
         });
     }
 
@@ -817,6 +828,18 @@ impl App {
                     self.dune_connect(agent, None);
                 }
             }
+            DuneAction::OpenSessionOnAgent { agent, session_id } => {
+                if agent != self.dune.agent {
+                    self.dune_connect(agent, Some(session_id));
+                } else {
+                    self.dune_load_session(&session_id);
+                }
+            }
+            DuneAction::CopyText(text) => {
+                if !text.is_empty() {
+                    self.set_clipboard(text, false);
+                }
+            }
             DuneAction::SelectSession(id) => self.dune_load_session(&id),
             DuneAction::DeleteCurrentSession => {
                 self.dune.menu = Some(DuneMenu {
@@ -834,6 +857,7 @@ impl App {
                         },
                     ],
                     selected: 0,
+                    filter: String::new(),
                 });
             }
             DuneAction::ConfirmDeleteSession => {
@@ -901,6 +925,7 @@ impl App {
                         },
                     ],
                     selected: 0,
+                    filter: String::new(),
                 });
             }
             DuneAction::DecideApproval { id, approve } => {
@@ -939,6 +964,7 @@ impl App {
                         apply_slash_insertion(&self.dune.draft, &trigger, &item);
                     self.dune.draft = new_draft;
                     self.dune.draft_cursor = new_caret;
+                    self.dune.draft_anchor = new_caret;
                     self.dune.slash_popup.open = false;
                     self.set_focus(Focus::DuneComposer);
                 }
@@ -949,6 +975,7 @@ impl App {
                     .unwrap_or_else(|| format!("/{}", item.name.trim_start_matches('/')));
                 let new_draft = append_reference(&self.dune.draft, &inserted);
                 self.dune.draft_cursor = new_draft.len();
+                self.dune.draft_anchor = new_draft.len();
                 self.dune.draft = new_draft;
                 self.dune_update_slash_popup();
                 self.set_focus(Focus::DuneComposer);
@@ -957,6 +984,7 @@ impl App {
                 self.dune.images.retain(|i| i.token != token);
                 self.dune.draft = remove_reference(&self.dune.draft, &token);
                 self.dune.draft_cursor = self.dune.draft_cursor.min(self.dune.draft.len());
+                self.dune.draft_anchor = self.dune.draft_anchor.min(self.dune.draft.len());
                 self.dune_update_slash_popup();
             }
             DuneAction::RemoveHistoryRef(idx) => {
@@ -1044,6 +1072,7 @@ impl App {
                         comment: item,
                         editing: true,
                         cursor,
+                        anchor: cursor,
                     });
                     self.set_focus(Focus::DuneReviewDraft);
                 }

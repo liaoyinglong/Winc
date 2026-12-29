@@ -8,6 +8,9 @@ use super::*;
 use crate::app::Focus;
 use crate::app::dune::{DuneAction, DuneConnStatus, DuneHit, DuneView, SLASH_VISIBLE_MAX};
 
+mod markdown;
+use markdown::{InlineSpan, MdBlock, SpanStyle, parse_markdown_blocks};
+
 const PAD: f32 = 14.0;
 const CARD_PAD: f32 = 12.0;
 const LINE_H: f32 = 20.0;
@@ -102,19 +105,15 @@ pub(in crate::view) fn draw_dune_panel(app: &mut App, frame: &mut Frame<'_>) {
         }
         _ => {
             let draft = app.dune.draft.clone();
-            let draft_lines = wrap_lines(
-                frame,
-                app.fonts.ui,
-                &draft,
-                (body.w - CARD_PAD * 2.0).max(40.0),
-                6,
-            );
-            let input_h = (draft_lines.len().max(1) as f32 * LINE_H + 8.0).clamp(32.0, 128.0);
+            let inner_w = (body.w - CARD_PAD * 2.0 - 4.0).max(40.0);
+            let wrapped = wrap_lines_with_ranges(frame, app.fonts.ui, &draft, inner_w, 6);
+            app.dune.draft_line_ranges = wrapped.iter().map(|(_, s, e)| (*s, *e)).collect();
+            let input_h = (wrapped.len().max(1) as f32 * LINE_H + 8.0).clamp(32.0, 128.0);
             let img_h = if app.dune.images.is_empty() { 0.0 } else { 28.0 };
             let h = CARD_PAD + img_h + input_h + 8.0 + BTN_H + CARD_PAD;
             let r = Rect::new(body.x, bottom - h, body.w, h);
             bottom = r.y - 8.0;
-            draw_composer(app, frame, r, body, &draft_lines, input_h);
+            draw_composer(app, frame, r, body, &wrapped, input_h);
             r
         }
     };
@@ -602,10 +601,73 @@ fn draw_transcript(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
                 8_000
             };
             let text = excerpt(&turn.text, limit);
-            let lines = wrap_lines(frame, app.fonts.ui, &text, inner_w, 200);
-            let lh = lines.len() as f32 * LINE_H;
-            items.push(TurnItem::Body { lines });
-            h += lh + 4.0;
+            if turn.role == TurnRole::Assistant {
+                for md in parse_markdown_blocks(&text) {
+                    match md {
+                        MdBlock::Heading { level, spans } => {
+                            let size = match level {
+                                1 => app.fonts.ui + 3.0,
+                                2 => app.fonts.ui + 2.0,
+                                _ => app.fonts.ui + 1.0,
+                            };
+                            let lines = wrap_spans(frame, size, &spans, inner_w, 12);
+                            let lh = lines.len() as f32 * (size + 6.0);
+                            items.push(TurnItem::MdText {
+                                lines,
+                                size,
+                                indent: 0.0,
+                                quote: false,
+                                bold_default: true,
+                            });
+                            h += lh + 6.0;
+                        }
+                        MdBlock::Paragraph {
+                            spans,
+                            indent,
+                            quote,
+                        } => {
+                            let off = (indent as f32 * 14.0) + if quote { 10.0 } else { 0.0 };
+                            let avail = (inner_w - off).max(40.0);
+                            let lines = wrap_spans(frame, app.fonts.ui, &spans, avail, 80);
+                            let lh = lines.len() as f32 * LINE_H;
+                            items.push(TurnItem::MdText {
+                                lines,
+                                size: app.fonts.ui,
+                                indent: off,
+                                quote,
+                                bold_default: false,
+                            });
+                            h += lh + 6.0;
+                        }
+                        MdBlock::CodeBlock { lang, code } => {
+                            let lines = wrap_lines(
+                                frame,
+                                app.fonts.ui_small,
+                                &code,
+                                (inner_w - 16.0).max(40.0),
+                                60,
+                            );
+                            let bh = 26.0 + lines.len().max(1) as f32 * SMALL_LINE_H + 10.0;
+                            items.push(TurnItem::CodeBlock {
+                                lang,
+                                code,
+                                lines,
+                                h: bh,
+                            });
+                            h += bh + 8.0;
+                        }
+                        MdBlock::Rule => {
+                            items.push(TurnItem::Rule);
+                            h += 12.0;
+                        }
+                    }
+                }
+            } else {
+                let lines = wrap_lines(frame, app.fonts.ui, &text, inner_w, 200);
+                let lh = lines.len() as f32 * LINE_H;
+                items.push(TurnItem::Body { lines });
+                h += lh + 4.0;
+            }
         }
         if !turn.images.is_empty() {
             let label = format!(
@@ -738,6 +800,97 @@ fn draw_transcript(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
                     }
                     cy += 4.0;
                 }
+                TurnItem::MdText {
+                    lines,
+                    size,
+                    indent,
+                    quote,
+                    bold_default,
+                } => {
+                    let row_h = if bold_default { size + 6.0 } else { LINE_H };
+                    let start_y = cy;
+                    for segs in lines {
+                        let mut sx = card_rect.x + CARD_PAD + indent;
+                        let row = Rect::new(sx, cy, (inner_w - indent).max(20.0), row_h);
+                        for seg in segs {
+                            let font = if seg.style.code {
+                                Font::mono(app.fonts.ui_small)
+                            } else if seg.style.bold || bold_default {
+                                Font::ui(size).bold()
+                            } else if seg.style.italic {
+                                Font::ui(size).italic()
+                            } else {
+                                Font::ui(size)
+                            };
+                            let w = frame.measure(font, &seg.text);
+                            if seg.style.code {
+                                let bg = Rect::new(sx - 2.0, cy + 1.0, w + 4.0, row_h - 2.0);
+                                frame.rect_clipped(bg, 3.0, p.group_bg, area);
+                            }
+                            let color = if quote { p.text_muted } else { p.text };
+                            let base = ui_baseline(app, row, size);
+                            frame.text(font, (sx, base), &seg.text, color, area);
+                            sx += w;
+                        }
+                        cy += row_h;
+                    }
+                    if quote {
+                        let bar = Rect::new(
+                            card_rect.x + CARD_PAD + 2.0,
+                            start_y + 2.0,
+                            2.5,
+                            (cy - start_y - 4.0).max(8.0),
+                        );
+                        frame.rect_clipped(bar, 1.0, p.border, area);
+                    }
+                    cy += 6.0;
+                }
+                TurnItem::CodeBlock {
+                    lang,
+                    code,
+                    lines,
+                    h,
+                } => {
+                    let box_r = Rect::new(card_rect.x + CARD_PAD, cy, inner_w, h);
+                    draw_card_box(frame, &p, box_r, RADIUS_ROW + 2.0, p.group_bg, p.border, area);
+                    let hdr = Rect::new(box_r.x + 10.0, box_r.y + 3.0, box_r.w - 64.0, 20.0);
+                    let lang_label = if lang.is_empty() { "code" } else { lang.as_str() };
+                    ui_text_small(frame, app, hdr.x, hdr, lang_label, p.text_dim, area);
+                    let copy_r = Rect::new(box_r.right() - 52.0, box_r.y + 3.0, 46.0, 20.0);
+                    draw_button_pill(
+                        app,
+                        frame,
+                        copy_r,
+                        "Copy",
+                        false,
+                        area,
+                        DuneAction::CopyText(code),
+                    );
+                    frame.rect_clipped(
+                        Rect::new(box_r.x + 1.0, box_r.y + 25.0, box_r.w - 2.0, 1.0),
+                        0.0,
+                        p.border,
+                        area,
+                    );
+                    let mut ly = box_r.y + 30.0;
+                    let font = Font::mono(app.fonts.ui_small);
+                    for line in lines {
+                        let row = Rect::new(box_r.x + 8.0, ly, box_r.w - 16.0, SMALL_LINE_H);
+                        let base = ui_baseline(app, row, app.fonts.ui_small);
+                        frame.text(font, (row.x, base), &line, p.text, area);
+                        ly += SMALL_LINE_H;
+                    }
+                    cy += h + 8.0;
+                }
+                TurnItem::Rule => {
+                    frame.rect_clipped(
+                        Rect::new(card_rect.x + CARD_PAD, cy + 5.0, inner_w, 1.0),
+                        0.0,
+                        p.border,
+                        area,
+                    );
+                    cy += 12.0;
+                }
                 TurnItem::DiffBtn {
                     label,
                     title,
@@ -802,6 +955,20 @@ enum TurnItem {
     Body {
         lines: Vec<String>,
     },
+    MdText {
+        lines: Vec<Vec<InlineSpan>>,
+        size: f32,
+        indent: f32,
+        quote: bool,
+        bold_default: bool,
+    },
+    CodeBlock {
+        lang: String,
+        code: String,
+        lines: Vec<String>,
+        h: f32,
+    },
+    Rule,
     DiffBtn {
         label: String,
         title: String,
@@ -1207,7 +1374,7 @@ fn draw_composer(
     frame: &mut Frame<'_>,
     rect: Rect,
     clip: Rect,
-    draft_lines: &[String],
+    wrapped: &[(String, usize, usize)],
     input_h: f32,
 ) {
     let p = app.palette.clone();
@@ -1245,9 +1412,15 @@ fn draw_composer(
         y += 28.0;
     }
 
-    // 多行文本输入
+    // 多行文本输入（真实光标位置 + 选区高亮 + IME preedit）
     let input_rect = Rect::new(inner_x, y, inner_w, input_h);
-    if app.dune.draft.is_empty() {
+    app.dune.draft_input_rect = input_rect;
+    let preedit = if focused {
+        app.ime.field_preedit.clone()
+    } else {
+        String::new()
+    };
+    if app.dune.draft.is_empty() && preedit.is_empty() {
         ui_text(
             frame,
             app,
@@ -1259,36 +1432,60 @@ fn draw_composer(
         );
         if focused {
             frame.rect_clipped(
-                Rect::new(inner_x, y + 3.0, 1.5, LINE_H - 6.0),
+                Rect::new(inner_x + 1.0, y + 3.0, 1.5, LINE_H - 6.0),
                 0.5,
                 p.accent,
                 input_rect,
             );
         }
     } else {
+        let draft = app.dune.draft.clone();
+        let cur = app.dune.draft_cursor.min(draft.len());
+        let anc = app.dune.draft_anchor.min(draft.len());
+        let (sel_lo, sel_hi) = if anc <= cur { (anc, cur) } else { (cur, anc) };
+        let font = Font::ui(app.fonts.ui);
+        let mut caret_pos: Option<(f32, f32)> = None;
         let mut ly = y;
-        for line in draft_lines {
-            ui_text(
-                frame,
-                app,
-                inner_x + 2.0,
-                Rect::new(inner_x, ly, inner_w, LINE_H),
-                line,
-                p.text,
-                input_rect,
-            );
+        for (line_text, ls, le) in wrapped {
+            let row = Rect::new(inner_x + 2.0, ly, inner_w - 4.0, LINE_H);
+            // 绘制选区高亮
+            if sel_lo < sel_hi && sel_hi > *ls && sel_lo < *le {
+                let s_off = sel_lo.max(*ls).saturating_sub(*ls).min(line_text.len());
+                let e_off = sel_hi.min(*le).saturating_sub(*ls).min(line_text.len());
+                if s_off <= e_off && line_text.is_char_boundary(s_off) && line_text.is_char_boundary(e_off) {
+                    let sx = row.x + frame.measure(font, &line_text[..s_off]);
+                    let sw = frame.measure(font, &line_text[s_off..e_off]).max(4.0);
+                    frame.rect_clipped(Rect::new(sx, ly + 1.0, sw, LINE_H - 2.0), 2.0, p.selected, input_rect);
+                }
+            }
+            ui_text(frame, app, row.x, row, line_text, p.text, input_rect);
+            if caret_pos.is_none() && cur >= *ls && cur <= *le {
+                let c_off = cur.saturating_sub(*ls).min(line_text.len());
+                let prefix = if line_text.is_char_boundary(c_off) {
+                    &line_text[..c_off]
+                } else {
+                    line_text.as_str()
+                };
+                caret_pos = Some((row.x + frame.measure(font, prefix), ly));
+            }
             ly += LINE_H;
         }
         if focused {
-            let last = draft_lines.last().map_or("", String::as_str);
-            let cx = inner_x + 2.0 + frame.measure(Font::ui(app.fonts.ui), last);
-            let cy = (ly - LINE_H).max(y);
-            frame.rect_clipped(
-                Rect::new(cx.min(input_rect.right() - 2.0), cy + 3.0, 1.5, LINE_H - 6.0),
-                0.5,
-                p.accent,
-                input_rect,
-            );
+            let (cx, cy) = caret_pos.unwrap_or((inner_x + 2.0, y));
+            if !preedit.is_empty() {
+                let pw = frame.measure(font, &preedit);
+                let pr = Rect::new(cx, cy, pw, LINE_H);
+                frame.rect_clipped(pr, 2.0, p.group_bg, input_rect);
+                ui_text(frame, app, cx, pr, &preedit, p.text, input_rect);
+                frame.rect_clipped(Rect::new(cx, cy + LINE_H - 2.0, pw, 1.5), 0.0, p.accent, input_rect);
+            } else {
+                frame.rect_clipped(
+                    Rect::new(cx.min(input_rect.right() - 2.0), cy + 3.0, 1.5, LINE_H - 6.0),
+                    0.5,
+                    p.accent,
+                    input_rect,
+                );
+            }
         }
     }
     y += input_h + 8.0;
@@ -1438,11 +1635,18 @@ fn draw_menu_overlay(app: &mut App, frame: &mut Frame<'_>, card: Rect) {
         return;
     };
     let p = app.palette.clone();
+    let filtered = menu.filtered_indices();
     let row_h = 34.0;
     let header_h = 30.0;
-    let max_rows = ((card.h - TOP_BAR - 60.0) / row_h).floor().max(3.0) as usize;
-    let shown = menu.items.len().min(max_rows);
-    let h = header_h + shown as f32 * row_h + 8.0;
+    let search_h = if menu.items.len() > 3 || !menu.filter.is_empty() {
+        32.0
+    } else {
+        0.0
+    };
+    let max_rows = ((card.h - TOP_BAR - 92.0) / row_h).floor().max(2.0) as usize;
+    let shown = filtered.len().min(max_rows);
+    let empty_h = if shown == 0 { 30.0 } else { 0.0 };
+    let h = header_h + search_h + shown as f32 * row_h + empty_h + 8.0;
     let w = (card.w - PAD * 2.0).max(180.0);
     let rect = Rect::new(card.x + PAD, card.y + TOP_BAR + 6.0, w, h);
 
@@ -1457,8 +1661,7 @@ fn draw_menu_overlay(app: &mut App, frame: &mut Frame<'_>, card: Rect) {
     );
 
     let title_r = Rect::new(rect.x + 12.0, rect.y + 4.0, rect.w - 42.0, 24.0);
-    let title_shown =
-        ellipsize(frame, &menu.title, app.fonts.ui_small, title_r.w).into_owned();
+    let title_shown = ellipsize(frame, &menu.title, app.fonts.ui_small, title_r.w).into_owned();
     ui_text_small(frame, app, title_r.x, title_r, &title_shown, p.text_muted, rect);
     draw_icon_button(
         app,
@@ -1476,9 +1679,36 @@ fn draw_menu_overlay(app: &mut App, frame: &mut Frame<'_>, card: Rect) {
     );
 
     let mut y = rect.y + header_h;
-    for (idx, item) in menu.items.iter().take(shown).enumerate() {
+    if search_h > 0.0 {
+        let sr = Rect::new(rect.x + 8.0, y + 4.0, rect.w - 16.0, 24.0);
+        draw_card_box(frame, &p, sr, RADIUS_ROW, p.group_bg, p.border, rect);
+        let (st, fg) = if menu.filter.is_empty() {
+            ("Type to filter…", p.text_dim)
+        } else {
+            (menu.filter.as_str(), p.text)
+        };
+        let shown_st = ellipsize(frame, st, app.fonts.ui_small, sr.w - 14.0).into_owned();
+        ui_text_small(frame, app, sr.x + 7.0, sr, &shown_st, fg, sr);
+        y += search_h;
+    }
+
+    if shown == 0 {
+        ui_text_small(
+            frame,
+            app,
+            rect.x + 12.0,
+            Rect::new(rect.x + 12.0, y + 6.0, rect.w - 24.0, 18.0),
+            "No matching items",
+            p.text_dim,
+            rect,
+        );
+        return;
+    }
+
+    for (pos, &orig_idx) in filtered.iter().take(shown).enumerate() {
+        let item = &menu.items[orig_idx];
         let r = Rect::new(rect.x + 5.0, y, rect.w - 10.0, row_h);
-        let is_sel = idx == menu.selected;
+        let is_sel = pos == menu.selected;
         if item.action.is_some() && (is_sel || is_hovered(app, r)) {
             frame.rect_clipped(r, RADIUS_ROW, if is_sel { p.selected } else { p.hover }, rect);
         }
@@ -1517,10 +1747,126 @@ fn draw_menu_overlay(app: &mut App, frame: &mut Frame<'_>, card: Rect) {
             );
         }
         if item.action.is_some() {
-            push_hit(app, r.intersect(rect), DuneAction::MenuSelect(idx));
+            push_hit(app, r.intersect(rect), DuneAction::MenuSelect(orig_idx));
         }
         y += row_h;
     }
+}
+
+/// 按宽度折行并记录每一视觉行在原文中的字节范围 `(text, start_byte, end_byte)`。
+fn wrap_lines_with_ranges(
+    frame: &mut Frame<'_>,
+    font_size: f32,
+    text: &str,
+    max_width: f32,
+    max_lines: usize,
+) -> Vec<(String, usize, usize)> {
+    let mut out = Vec::new();
+    let w = max_width.max(24.0);
+    let mut byte_base = 0usize;
+    for raw_line in text.split('\n') {
+        let line_len = raw_line.len();
+        if raw_line.is_empty() {
+            out.push((String::new(), byte_base, byte_base));
+            if out.len() >= max_lines {
+                return out;
+            }
+            byte_base = (byte_base + 1).min(text.len());
+            continue;
+        }
+        let mut cur_start = byte_base;
+        let mut cur = String::new();
+        for (rel, ch) in raw_line.char_indices() {
+            let mut next = cur.clone();
+            next.push(ch);
+            if !cur.is_empty() && frame.measure(Font::ui(font_size), &next) > w {
+                let end = byte_base + rel;
+                out.push((cur, cur_start, end));
+                if out.len() >= max_lines {
+                    return out;
+                }
+                cur_start = end;
+                cur = ch.to_string();
+            } else {
+                cur = next;
+            }
+        }
+        out.push((cur, cur_start, byte_base + line_len));
+        if out.len() >= max_lines {
+            return out;
+        }
+        byte_base = (byte_base + line_len + 1).min(text.len());
+    }
+    if out.is_empty() {
+        out.push((String::new(), 0, 0));
+    }
+    out
+}
+
+/// 把内联 Markdown 片段按宽度折成多行。
+fn wrap_spans(
+    frame: &mut Frame<'_>,
+    size: f32,
+    spans: &[InlineSpan],
+    max_width: f32,
+    max_lines: usize,
+) -> Vec<Vec<InlineSpan>> {
+    let w = max_width.max(24.0);
+    let mut lines: Vec<Vec<InlineSpan>> = Vec::new();
+    let mut cur_line: Vec<InlineSpan> = Vec::new();
+    let mut cur_w = 0.0f32;
+    let push_seg = |line: &mut Vec<InlineSpan>, text: &str, style: SpanStyle| {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(last) = line.last_mut()
+            && last.style == style
+        {
+            last.text.push_str(text);
+        } else {
+            line.push(InlineSpan {
+                text: text.to_owned(),
+                style,
+            });
+        }
+    };
+    for span in spans {
+        let font = if span.style.code {
+            Font::mono((size - 1.0).max(10.0))
+        } else if span.style.bold {
+            Font::ui(size).bold()
+        } else if span.style.italic {
+            Font::ui(size).italic()
+        } else {
+            Font::ui(size)
+        };
+        for ch in span.text.chars() {
+            if ch == '\n' {
+                lines.push(std::mem::take(&mut cur_line));
+                cur_w = 0.0;
+                if lines.len() >= max_lines {
+                    return lines;
+                }
+                continue;
+            }
+            let mut buf = [0u8; 4];
+            let s = ch.encode_utf8(&mut buf);
+            let cw = frame.measure(font, s);
+            if cur_w > 0.0 && cur_w + cw > w {
+                lines.push(std::mem::take(&mut cur_line));
+                cur_w = 0.0;
+                if lines.len() >= max_lines {
+                    return lines;
+                }
+            }
+            push_seg(&mut cur_line, s, span.style);
+            cur_w += cw;
+        }
+    }
+    if !cur_line.is_empty() {
+        lines.push(cur_line);
+    }
+    lines
 }
 
 /// 简单的按宽度折行器（保留显式换行，避免长行溢出面板）。

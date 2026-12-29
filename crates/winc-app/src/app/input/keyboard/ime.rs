@@ -285,6 +285,7 @@ impl App {
             self.vim_record(text.chars().map(winc_vim::Key::char));
         }
         match focus {
+            Focus::DuneComposer | Focus::DuneReviewDraft => self.dune_commit_text(&text),
             focus if focus.is_field() => self.insert_field_text(&text),
             Focus::Editor if self.diff_edit_text(&text) => {}
             Focus::Editor => self.insert_typed_text(text),
