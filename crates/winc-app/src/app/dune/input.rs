@@ -270,6 +270,105 @@ impl App {
         true
     }
 
+    /// 响应全局快捷键 / 系统编辑菜单派发到 Dune 输入框的编辑动作（全选、复制、剪切、粘贴、撤销）。
+    pub(in crate::app) fn dune_run_edit_action(&mut self, action: winc_keymap::Action) {
+        use winc_keymap::Action::*;
+        let review_mode = self.focus == Focus::DuneReviewDraft;
+        match action {
+            SelectAll => {
+                if review_mode {
+                    if let Some(d) = self.dune.review_draft.as_mut() {
+                        d.anchor = 0;
+                        d.cursor = d.comment.comment.len();
+                    }
+                } else {
+                    self.dune.draft_anchor = 0;
+                    self.dune.draft_cursor = self.dune.draft.len();
+                }
+            }
+            Copy | TerminalCopy => {
+                let text = if review_mode {
+                    self.dune.review_draft.as_ref().map(|d| {
+                        let (lo, hi) = sel_range(&d.comment.comment, d.anchor, d.cursor);
+                        d.comment.comment[lo..hi].to_owned()
+                    })
+                } else {
+                    let (lo, hi) = sel_range(
+                        &self.dune.draft,
+                        self.dune.draft_anchor,
+                        self.dune.draft_cursor,
+                    );
+                    Some(self.dune.draft[lo..hi].to_owned())
+                };
+                if let Some(text) = text
+                    && !text.is_empty()
+                {
+                    self.set_clipboard(text, false);
+                }
+            }
+            Cut => {
+                let text = if review_mode {
+                    self.dune.review_draft.as_mut().map(|d| {
+                        let (lo, hi) = sel_range(&d.comment.comment, d.anchor, d.cursor);
+                        let cut = d.comment.comment[lo..hi].to_owned();
+                        delete_selection(&mut d.comment.comment, &mut d.anchor, &mut d.cursor);
+                        cut
+                    })
+                } else {
+                    let (lo, hi) = sel_range(
+                        &self.dune.draft,
+                        self.dune.draft_anchor,
+                        self.dune.draft_cursor,
+                    );
+                    let cut = self.dune.draft[lo..hi].to_owned();
+                    delete_selection(
+                        &mut self.dune.draft,
+                        &mut self.dune.draft_anchor,
+                        &mut self.dune.draft_cursor,
+                    );
+                    self.dune_update_slash_popup();
+                    Some(cut)
+                };
+                if let Some(text) = text
+                    && !text.is_empty()
+                {
+                    self.set_clipboard(text, false);
+                }
+            }
+            Paste | TerminalPaste => {
+                if !review_mode && self.dune_try_paste_image() {
+                    return;
+                }
+                if let Some(clip) = self.clipboard_text()
+                    && !clip.is_empty()
+                {
+                    let norm = clip.replace("\r\n", "\n").replace('\r', "\n");
+                    if review_mode {
+                        if let Some(d) = self.dune.review_draft.as_mut() {
+                            replace_sel_with(
+                                &mut d.comment.comment,
+                                &mut d.anchor,
+                                &mut d.cursor,
+                                &norm,
+                            );
+                        }
+                    } else {
+                        replace_sel_with(
+                            &mut self.dune.draft,
+                            &mut self.dune.draft_anchor,
+                            &mut self.dune.draft_cursor,
+                            &norm,
+                        );
+                        self.dune_update_slash_popup();
+                    }
+                }
+            }
+            Undo | Redo => {}
+            _ => return,
+        }
+        self.request_redraw();
+    }
+
     /// 处理焦点在 Dune 面板输入框时的键盘事件。
     pub(in crate::app) fn on_key_dune(&mut self, event: &KeyEvent, cmd: bool) {
         if event.state != ElementState::Pressed {

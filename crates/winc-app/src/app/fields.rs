@@ -25,7 +25,14 @@ impl App {
             action,
             Copy | Cut | Paste | TerminalCopy | TerminalPaste | SelectAll | Undo | Redo
         );
-        if !edits || self.focused_field().is_none() {
+        if !edits {
+            return false;
+        }
+        if matches!(self.focus, Focus::DuneComposer | Focus::DuneReviewDraft) {
+            self.dune_run_edit_action(action);
+            return true;
+        }
+        if self.focused_field().is_none() {
             return false;
         }
         match action {
