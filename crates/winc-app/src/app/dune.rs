@@ -28,6 +28,10 @@ pub(crate) const DUNE_DEFAULT_WIDTH: f32 = 420.0;
 pub(crate) const DUNE_MIN_WIDTH: f32 = 300.0;
 /// 斜杠补全浮层最多同时展示的行数。
 pub(crate) const SLASH_VISIBLE_MAX: usize = 8;
+/// 模型选择器浮层最多同时展示的模型行数。
+pub(crate) const MODEL_PICKER_VISIBLE_MAX: usize = 8;
+/// 会话选择器浮层最多同时展示的会话行数。
+pub(crate) const SESSION_PICKER_VISIBLE_MAX: usize = 7;
 
 /// Dune 面板当前连接的顶层状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -102,6 +106,32 @@ pub(crate) struct SlashPopup {
     pub scroll_offset: usize,
 }
 
+/// 锚定在 Composer 上方的模型与思考强度选择器状态。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ModelPickerState {
+    /// 是否展开。
+    pub open: bool,
+    /// 实时搜索模型过滤词。
+    pub filter: String,
+    /// 键盘高亮的模型索引（指向过滤后的模型列表）。
+    pub selected: usize,
+    /// 模型列表滚动偏移（行）。
+    pub scroll_offset: usize,
+}
+
+/// 锚定在顶栏下方的会话列表浮层状态。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SessionPickerState {
+    /// 是否展开。
+    pub open: bool,
+    /// 实时搜索会话过滤词。
+    pub filter: String,
+    /// 键盘高亮的会话索引（指向过滤后的列表）。
+    pub selected: usize,
+    /// 列表滚动偏移（行）。
+    pub scroll_offset: usize,
+}
+
 /// 面板内弹出菜单的一项。
 #[derive(Debug, Clone)]
 pub(crate) struct DuneMenuItem {
@@ -154,6 +184,7 @@ pub(crate) enum PendingRpc {
     WorkspaceInit { resume: Option<String> },
     LoadSession,
     CreateSession { then_send: bool },
+    CreateSessionAndSetOption { kind: String, value: String },
     SendPrompt { submitted_draft: String },
     CancelPrompt,
     SyncSessions,
@@ -174,8 +205,13 @@ pub(crate) enum DuneAction {
     Retry,
     NewSession,
     ToggleReview,
-    OpenSessionMenu,
-    OpenModelMenu,
+    ToggleSessionPicker,
+    DeleteSessionById(String),
+    ReferenceSessionById(String),
+    ToggleModelPicker,
+    SelectModel(String),
+    SelectEffort(String),
+    Noop,
     OpenMoreMenu,
     OpenQueueMenu,
     ResumeQueue,
@@ -252,8 +288,12 @@ pub(crate) struct DuneState {
     pub divider: Rect,
     /// 当前面板内部子视图。
     pub view: DuneView,
-    /// 面板内弹出菜单（会话、模型、更多、用量、历史、确认等）。
+    /// 面板内弹出菜单（会话、更多、用量、历史、确认等）。
     pub menu: Option<DuneMenu>,
+    /// 锚定在 Composer 上方的模型/Agent/Thinking Level 选择器。
+    pub model_picker: ModelPickerState,
+    /// 锚定在顶栏下方的会话选择器。
+    pub session_picker: SessionPickerState,
     /// 本帧绘制记录的命中区（顺序即绘制顺序，点击时倒序查找）。
     pub hits: Vec<DuneHit>,
     /// 本帧记录的对话框/对话流滚动区矩形。
@@ -332,6 +372,8 @@ impl Default for DuneState {
             divider: Rect::default(),
             view: DuneView::Chat,
             menu: None,
+            model_picker: ModelPickerState::default(),
+            session_picker: SessionPickerState::default(),
             hits: Vec::new(),
             transcript_rect: Rect::default(),
             scroll_from_bottom: 0.0,
@@ -377,6 +419,41 @@ impl Default for DuneState {
             hovered_hit: None,
             pending_init_resume: None,
         }
+    }
+}
+
+impl DuneState {
+    /// 返回匹配当前模型选择器搜索词的 `available_models` 索引列表。
+    pub(crate) fn filtered_model_indices(&self) -> Vec<usize> {
+        let Some(cfg) = &self.session_config else {
+            return Vec::new();
+        };
+        let q = self.model_picker.filter.trim().to_lowercase();
+        if q.is_empty() {
+            return (0..cfg.available_models.len()).collect();
+        }
+        cfg.available_models
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                m.name.to_lowercase().contains(&q) || m.value.to_lowercase().contains(&q)
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// 返回匹配当前会话选择器搜索词的 `sessions` 索引列表。
+    pub(crate) fn filtered_session_indices(&self) -> Vec<usize> {
+        let q = self.session_picker.filter.trim().to_lowercase();
+        if q.is_empty() {
+            return (0..self.sessions.len()).collect();
+        }
+        self.sessions
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.title.to_lowercase().contains(&q))
+            .map(|(i, _)| i)
+            .collect()
     }
 }
 
@@ -757,6 +834,33 @@ impl App {
                     Err(err) => {
                         self.dune.sending = false;
                         self.dune.busy = false;
+                        self.dune.error = cap_tail(&err, 500);
+                    }
+                }
+            }
+            PendingRpc::CreateSessionAndSetOption { kind, value } => {
+                self.dune.loading = false;
+                match result {
+                    Ok(data) => {
+                        if let Some(cfg) = data.get("sessionConfig").and_then(SessionConfig::from_json) {
+                            self.dune.session_config = Some(cfg);
+                        }
+                        if let Some(cmds) = data.get("slashCommands").and_then(Json::as_array) {
+                            self.dune.slash_commands = cmds
+                                .iter()
+                                .filter_map(SlashCommandItem::from_json)
+                                .collect();
+                        }
+                        self.dune.usage = None;
+                        self.dune.keepalive_status = None;
+                        if let Some(session) = data.get("session").and_then(Session::from_json) {
+                            self.dune.use_session(session);
+                            self.dune_set_option(&kind, &value);
+                        } else {
+                            self.dune.error = "Dune returned an invalid session.".to_owned();
+                        }
+                    }
+                    Err(err) => {
                         self.dune.error = cap_tail(&err, 500);
                     }
                 }

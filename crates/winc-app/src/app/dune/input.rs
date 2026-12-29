@@ -10,7 +10,7 @@ use winc_dune::slash::{
 };
 
 use super::super::{App, Focus};
-use super::{DuneAction, SLASH_VISIBLE_MAX};
+use super::{DuneAction, MODEL_PICKER_VISIBLE_MAX, SESSION_PICKER_VISIBLE_MAX, SLASH_VISIBLE_MAX};
 
 fn clamp_boundary(s: &str, pos: usize) -> usize {
     let mut p = pos.min(s.len());
@@ -283,7 +283,192 @@ impl App {
             return;
         }
 
-        // 1. 弹出菜单优先响应实时搜索过滤、方向键、回车、Esc。
+        // 1a. 锚定式会话选择器优先响应实时搜索过滤、方向键、回车、Esc。
+        if self.dune.session_picker.open {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) => {
+                    if !self.dune.session_picker.filter.is_empty() {
+                        self.dune.session_picker.filter.clear();
+                        self.dune.session_picker.selected = 0;
+                        self.dune.session_picker.scroll_offset = 0;
+                    } else {
+                        self.dune.session_picker.open = false;
+                    }
+                    self.request_redraw();
+                    return;
+                }
+                Key::Named(NamedKey::ArrowDown) => {
+                    let count = self.dune.filtered_session_indices().len();
+                    if count > 0 {
+                        let next = (self.dune.session_picker.selected + 1) % count;
+                        self.dune.session_picker.selected = next;
+                        if next < self.dune.session_picker.scroll_offset {
+                            self.dune.session_picker.scroll_offset = next;
+                        } else if next
+                            >= self.dune.session_picker.scroll_offset + SESSION_PICKER_VISIBLE_MAX
+                        {
+                            self.dune.session_picker.scroll_offset =
+                                next + 1 - SESSION_PICKER_VISIBLE_MAX;
+                        }
+                    }
+                    self.request_redraw();
+                    return;
+                }
+                Key::Named(NamedKey::ArrowUp) => {
+                    let count = self.dune.filtered_session_indices().len();
+                    if count > 0 {
+                        let next = (self.dune.session_picker.selected + count - 1) % count;
+                        self.dune.session_picker.selected = next;
+                        if next < self.dune.session_picker.scroll_offset {
+                            self.dune.session_picker.scroll_offset = next;
+                        } else if next
+                            >= self.dune.session_picker.scroll_offset + SESSION_PICKER_VISIBLE_MAX
+                        {
+                            self.dune.session_picker.scroll_offset =
+                                next + 1 - SESSION_PICKER_VISIBLE_MAX;
+                        }
+                    }
+                    self.request_redraw();
+                    return;
+                }
+                Key::Named(NamedKey::Backspace) => {
+                    self.dune.session_picker.filter.pop();
+                    self.dune.session_picker.selected = 0;
+                    self.dune.session_picker.scroll_offset = 0;
+                    self.request_redraw();
+                    return;
+                }
+                Key::Named(NamedKey::Enter) => {
+                    let filtered = self.dune.filtered_session_indices();
+                    let sid = filtered
+                        .get(self.dune.session_picker.selected)
+                        .and_then(|&idx| self.dune.sessions.get(idx).map(|s| s.id.clone()));
+                    if let Some(sid) = sid {
+                        self.dune_dispatch_action(DuneAction::SelectSession(sid));
+                    } else {
+                        self.dune.session_picker.open = false;
+                        self.request_redraw();
+                    }
+                    return;
+                }
+                Key::Named(NamedKey::Space) if !cmd => {
+                    self.dune.session_picker.filter.push(' ');
+                    self.dune.session_picker.selected = 0;
+                    self.dune.session_picker.scroll_offset = 0;
+                    self.request_redraw();
+                    return;
+                }
+                _ => {
+                    if !cmd
+                        && let Some(text) = event.text.as_deref()
+                        && !text.is_empty()
+                        && text.chars().all(|c| !c.is_control())
+                    {
+                        self.dune.session_picker.filter.push_str(text);
+                        self.dune.session_picker.selected = 0;
+                        self.dune.session_picker.scroll_offset = 0;
+                        self.request_redraw();
+                        return;
+                    }
+                }
+            }
+        }
+
+        // 1. 锚定式模型选择器优先响应实时搜索过滤、方向键、回车、Esc。
+        if self.dune.model_picker.open {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) => {
+                    if !self.dune.model_picker.filter.is_empty() {
+                        self.dune.model_picker.filter.clear();
+                        self.dune.model_picker.selected = 0;
+                        self.dune.model_picker.scroll_offset = 0;
+                    } else {
+                        self.dune.model_picker.open = false;
+                    }
+                    self.request_redraw();
+                    return;
+                }
+                Key::Named(NamedKey::ArrowDown) => {
+                    let count = self.dune.filtered_model_indices().len();
+                    if count > 0 {
+                        let next = (self.dune.model_picker.selected + 1) % count;
+                        self.dune.model_picker.selected = next;
+                        if next < self.dune.model_picker.scroll_offset {
+                            self.dune.model_picker.scroll_offset = next;
+                        } else if next >= self.dune.model_picker.scroll_offset + MODEL_PICKER_VISIBLE_MAX {
+                            self.dune.model_picker.scroll_offset =
+                                next + 1 - MODEL_PICKER_VISIBLE_MAX;
+                        }
+                    }
+                    self.request_redraw();
+                    return;
+                }
+                Key::Named(NamedKey::ArrowUp) => {
+                    let count = self.dune.filtered_model_indices().len();
+                    if count > 0 {
+                        let next = (self.dune.model_picker.selected + count - 1) % count;
+                        self.dune.model_picker.selected = next;
+                        if next < self.dune.model_picker.scroll_offset {
+                            self.dune.model_picker.scroll_offset = next;
+                        } else if next >= self.dune.model_picker.scroll_offset + MODEL_PICKER_VISIBLE_MAX {
+                            self.dune.model_picker.scroll_offset =
+                                next + 1 - MODEL_PICKER_VISIBLE_MAX;
+                        }
+                    }
+                    self.request_redraw();
+                    return;
+                }
+                Key::Named(NamedKey::Backspace) => {
+                    self.dune.model_picker.filter.pop();
+                    self.dune.model_picker.selected = 0;
+                    self.dune.model_picker.scroll_offset = 0;
+                    self.request_redraw();
+                    return;
+                }
+                Key::Named(NamedKey::Enter) => {
+                    let filtered = self.dune.filtered_model_indices();
+                    let val = filtered
+                        .get(self.dune.model_picker.selected)
+                        .and_then(|&idx| {
+                            self.dune
+                                .session_config
+                                .as_ref()?
+                                .available_models
+                                .get(idx)
+                                .map(|m| m.value.clone())
+                        });
+                    if let Some(val) = val {
+                        self.dune_dispatch_action(DuneAction::SelectModel(val));
+                    } else {
+                        self.dune.model_picker.open = false;
+                        self.request_redraw();
+                    }
+                    return;
+                }
+                Key::Named(NamedKey::Space) if !cmd => {
+                    self.dune.model_picker.filter.push(' ');
+                    self.dune.model_picker.selected = 0;
+                    self.dune.model_picker.scroll_offset = 0;
+                    self.request_redraw();
+                    return;
+                }
+                _ => {
+                    if !cmd
+                        && let Some(text) = event.text.as_deref()
+                        && !text.is_empty()
+                        && text.chars().all(|c| !c.is_control())
+                    {
+                        self.dune.model_picker.filter.push_str(text);
+                        self.dune.model_picker.selected = 0;
+                        self.dune.model_picker.scroll_offset = 0;
+                        self.request_redraw();
+                        return;
+                    }
+                }
+            }
+        }
+
+        // 1b. 弹出菜单优先响应实时搜索过滤、方向键、回车、Esc。
         if self.dune.menu.is_some() {
             match &event.logical_key {
                 Key::Named(NamedKey::Escape) => {
@@ -699,6 +884,16 @@ impl App {
             self.dune_dispatch_action(act);
             return true;
         }
+        if self.dune.session_picker.open {
+            self.dune.session_picker.open = false;
+            self.request_redraw();
+            return true;
+        }
+        if self.dune.model_picker.open {
+            self.dune.model_picker.open = false;
+            self.request_redraw();
+            return true;
+        }
         if self.dune.menu.is_some() {
             self.dune.menu = None;
             self.request_redraw();
@@ -752,6 +947,34 @@ impl App {
     pub(in crate::app) fn dune_scroll(&mut self, x: f32, y: f32, dy: f32) -> bool {
         if !self.dune.open || !self.dune.rect.contains(x, y) {
             return false;
+        }
+        if self.dune.session_picker.open {
+            let max_off = self
+                .dune
+                .filtered_session_indices()
+                .len()
+                .saturating_sub(SESSION_PICKER_VISIBLE_MAX);
+            if dy > 0.0 && self.dune.session_picker.scroll_offset > 0 {
+                self.dune.session_picker.scroll_offset -= 1;
+            } else if dy < 0.0 && self.dune.session_picker.scroll_offset < max_off {
+                self.dune.session_picker.scroll_offset += 1;
+            }
+            self.request_redraw();
+            return true;
+        }
+        if self.dune.model_picker.open {
+            let max_off = self
+                .dune
+                .filtered_model_indices()
+                .len()
+                .saturating_sub(MODEL_PICKER_VISIBLE_MAX);
+            if dy > 0.0 && self.dune.model_picker.scroll_offset > 0 {
+                self.dune.model_picker.scroll_offset -= 1;
+            } else if dy < 0.0 && self.dune.model_picker.scroll_offset < max_off {
+                self.dune.model_picker.scroll_offset += 1;
+            }
+            self.request_redraw();
+            return true;
         }
         if self.dune.slash_popup.open && !self.dune.slash_popup.items.is_empty() {
             let max_off = self

@@ -85,7 +85,19 @@ impl App {
             return;
         }
         let Some(session_id) = self.dune.session_id.clone() else {
-            self.dune.error = "Create or open a session first.".to_owned();
+            self.dune.loading = true;
+            self.dune.error.clear();
+            let params = self.dune_base_params(Vec::new());
+            if !self.dune_send_rpc(
+                "sessions/create",
+                params,
+                PendingRpc::CreateSessionAndSetOption {
+                    kind: kind.to_owned(),
+                    value: value.to_owned(),
+                },
+            ) {
+                self.dune.loading = false;
+            }
             return;
         };
         let config_id = match (kind, self.dune.session_config.as_ref()) {
@@ -523,95 +535,64 @@ impl App {
         self.dune_update_slash_popup();
     }
 
-    pub(crate) fn dune_open_session_menu(&mut self) {
-        let mut items = vec![DuneMenuItem {
-            label: "+ New chat".to_owned(),
-            detail: None,
-            action: Some(DuneAction::NewSession),
-        }];
-        for s in self.dune.sessions.iter().take(60) {
-            let detail = if self.dune.session_id.as_deref() == Some(s.id.as_str()) {
-                "Current session"
-            } else {
-                "Open session"
-            };
-            items.push(DuneMenuItem {
-                label: cap_tail(&s.title, 80),
-                detail: Some(detail.to_owned()),
-                action: Some(DuneAction::SelectSession(s.id.clone())),
-            });
+    pub(crate) fn dune_toggle_session_picker(&mut self) {
+        if self.dune.session_picker.open {
+            self.dune.session_picker.open = false;
+            return;
         }
-        items.push(DuneMenuItem {
-            label: "Search all sessions…".to_owned(),
-            detail: None,
-            action: Some(DuneAction::OpenHistory { reference: false }),
-        });
-        self.dune.menu = Some(DuneMenu {
-            title: "Chat sessions".to_owned(),
-            items,
-            selected: 0,
-            filter: String::new(),
-        });
+        self.dune.menu = None;
+        self.dune.model_picker.open = false;
+        self.dune.slash_popup.open = false;
+        self.dune.session_picker.open = true;
+        self.dune.session_picker.filter.clear();
+        let current_idx = self
+            .dune
+            .session_id
+            .as_deref()
+            .and_then(|sid| self.dune.sessions.iter().position(|s| s.id == sid))
+            .unwrap_or(0);
+        self.dune.session_picker.selected = current_idx;
+        self.dune.session_picker.scroll_offset =
+            current_idx.saturating_sub(super::SESSION_PICKER_VISIBLE_MAX / 2);
+        self.set_focus(Focus::DuneComposer);
     }
 
-    pub(crate) fn dune_open_model_menu(&mut self) {
-        let mut items = Vec::new();
-        for agent in [AgentId::Agy, AgentId::Pi] {
-            let detail = if agent == self.dune.agent {
-                "Agent · current"
-            } else {
-                "Switch agent"
-            };
-            items.push(DuneMenuItem {
-                label: agent.display_name().to_owned(),
-                detail: Some(detail.to_owned()),
-                action: Some(DuneAction::SwitchAgent(agent)),
-            });
+    pub(crate) fn dune_toggle_model_picker(&mut self) {
+        if self.dune.model_picker.open {
+            self.dune.model_picker.open = false;
+            return;
         }
-        if let Some(cfg) = &self.dune.session_config {
-            for m in &cfg.available_models {
-                let detail = if cfg.model_id.as_deref() == Some(m.value.as_str()) {
-                    "Model · current"
-                } else {
-                    "Model"
-                };
-                items.push(DuneMenuItem {
-                    label: m.name.clone(),
-                    detail: Some(detail.to_owned()),
-                    action: Some(DuneAction::ToggleExpanded(format!("__set_model:{}", m.value))),
-                });
-            }
-            for e in &cfg.available_efforts {
-                let detail = if cfg.effort_id.as_deref() == Some(e.value.as_str()) {
-                    "Reasoning · current"
-                } else {
-                    "Reasoning"
-                };
-                items.push(DuneMenuItem {
-                    label: e.name.clone(),
-                    detail: Some(detail.to_owned()),
-                    action: Some(DuneAction::ToggleExpanded(format!("__set_effort:{}", e.value))),
-                });
-            }
-        }
-        let selected = items
-            .iter()
-            .position(|i| i.detail.as_deref() == Some("Model · current"))
+        self.dune.menu = None;
+        self.dune.session_picker.open = false;
+        self.dune.slash_popup.open = false;
+        self.dune.model_picker.open = true;
+        self.dune.model_picker.filter.clear();
+        let current_idx = self
+            .dune
+            .session_config
+            .as_ref()
+            .and_then(|cfg| {
+                let cur = cfg.model_id.as_deref()?;
+                cfg.available_models.iter().position(|m| m.value == cur)
+            })
             .unwrap_or(0);
-        self.dune.menu = Some(DuneMenu {
-            title: "Agent, model and reasoning".to_owned(),
-            items,
-            selected,
-            filter: String::new(),
-        });
+        self.dune.model_picker.selected = current_idx;
+        self.dune.model_picker.scroll_offset =
+            current_idx.saturating_sub(super::MODEL_PICKER_VISIBLE_MAX / 2);
+        self.set_focus(Focus::DuneComposer);
     }
 
     pub(crate) fn dune_open_more_menu(&mut self) {
         let idle = !self.dune.busy && !self.dune.sending && !self.dune.loading;
         let mut items = Vec::new();
+        let sep = || DuneMenuItem {
+            label: "---".to_owned(),
+            detail: None,
+            action: None,
+        };
         if idle {
             items.push(DuneMenuItem {
-                label: "Search session history".to_owned(),
+                label: "Search all history…".to_owned(),
                 detail: None,
                 action: Some(DuneAction::OpenHistory { reference: false }),
             });
@@ -620,24 +601,26 @@ impl App {
                 detail: None,
                 action: Some(DuneAction::SyncSessions),
             });
+            items.push(sep());
             items.push(DuneMenuItem {
-                label: "Commands and skills".to_owned(),
+                label: "Commands & skills".to_owned(),
                 detail: None,
                 action: Some(DuneAction::OpenSlashMenu),
             });
             items.push(DuneMenuItem {
-                label: "Review selected editor code".to_owned(),
+                label: "Review editor selection".to_owned(),
                 detail: None,
                 action: Some(DuneAction::ReviewAddSelection),
             });
             items.push(DuneMenuItem {
-                label: "Reference another session".to_owned(),
+                label: "Reference another session…".to_owned(),
                 detail: None,
                 action: Some(DuneAction::OpenHistory { reference: true }),
             });
+            items.push(sep());
         }
         items.push(DuneMenuItem {
-            label: "Usage, quota and keep-alive".to_owned(),
+            label: "Usage & keep-alive".to_owned(),
             detail: None,
             action: Some(DuneAction::OpenUsageMenu),
         });
@@ -653,6 +636,7 @@ impl App {
                 action: Some(DuneAction::Retry),
             });
             if self.dune.session_id.is_some() {
+                items.push(sep());
                 items.push(DuneMenuItem {
                     label: "Delete current session…".to_owned(),
                     detail: None,
@@ -661,7 +645,7 @@ impl App {
             }
         }
         self.dune.menu = Some(DuneMenu {
-            title: "Chat actions".to_owned(),
+            title: String::new(),
             items,
             selected: 0,
             filter: String::new(),
@@ -793,9 +777,22 @@ impl App {
 
     /// 执行面板动作。
     pub(crate) fn dune_dispatch_action(&mut self, action: DuneAction) {
-        // 除了菜单内部选中之外，执行动作前先关闭弹出菜单。
-        if !matches!(action, DuneAction::MenuSelect(_) | DuneAction::CloseMenu) {
+        // 除了菜单/选择器内部交互之外，执行动作前先关闭弹出层。
+        if !matches!(
+            action,
+            DuneAction::MenuSelect(_)
+                | DuneAction::CloseMenu
+                | DuneAction::ToggleSessionPicker
+                | DuneAction::DeleteSessionById(_)
+                | DuneAction::ToggleModelPicker
+                | DuneAction::SelectModel(_)
+                | DuneAction::SelectEffort(_)
+                | DuneAction::SwitchAgent(_)
+                | DuneAction::Noop
+        ) {
             self.dune.menu = None;
+            self.dune.model_picker.open = false;
+            self.dune.session_picker.open = false;
         }
         match action {
             DuneAction::ClosePanel => self.close_dune_panel(),
@@ -808,8 +805,41 @@ impl App {
                     DuneView::Review
                 };
             }
-            DuneAction::OpenSessionMenu => self.dune_open_session_menu(),
-            DuneAction::OpenModelMenu => self.dune_open_model_menu(),
+            DuneAction::ToggleSessionPicker => self.dune_toggle_session_picker(),
+            DuneAction::DeleteSessionById(id) => {
+                let params = self.dune_base_params(vec![("sessionId", Json::String(id.clone()))]);
+                self.dune_send_rpc(
+                    "sessions/delete",
+                    params,
+                    PendingRpc::DeleteSession { session_id: id },
+                );
+            }
+            DuneAction::ReferenceSessionById(id) => {
+                if let Some(s) = self.dune.sessions.iter().find(|s| s.id == id) {
+                    let item = HistorySessionRef {
+                        session_id: s.id.clone(),
+                        title: s.title.clone(),
+                        agent_id: self.dune.agent,
+                    };
+                    if !self
+                        .dune
+                        .history_refs
+                        .iter()
+                        .any(|r| r.session_id == item.session_id)
+                    {
+                        self.dune.history_refs.push(item);
+                    }
+                }
+            }
+            DuneAction::ToggleModelPicker => self.dune_toggle_model_picker(),
+            DuneAction::SelectModel(val) => {
+                self.dune_set_option("model", &val);
+                self.dune.model_picker.open = false;
+            }
+            DuneAction::SelectEffort(val) => {
+                self.dune_set_option("effort", &val);
+            }
+            DuneAction::Noop => {}
             DuneAction::OpenMoreMenu => self.dune_open_more_menu(),
             DuneAction::OpenQueueMenu => self.dune_open_queue_menu(),
             DuneAction::ResumeQueue => self.dune_send_queued(),
@@ -825,6 +855,9 @@ impl App {
             }
             DuneAction::SwitchAgent(agent) => {
                 if agent != self.dune.agent {
+                    self.dune.model_picker.filter.clear();
+                    self.dune.model_picker.selected = 0;
+                    self.dune.model_picker.scroll_offset = 0;
                     self.dune_connect(agent, None);
                 }
             }

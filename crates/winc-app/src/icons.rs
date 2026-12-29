@@ -170,6 +170,12 @@ pub fn nav_arrow(
     draw(frame, icon, center, extent, STROKE, color, clip);
 }
 
+/// 绘制向上箭头（用于发送按钮），约 10×10。
+pub fn arrow_up(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
+    let extent = fit(10.0, 12.0);
+    draw_turned(frame, Icon::ArrowRight, center, extent, -FRAC_PI_2, STROKE, color, clip);
+}
+
 /// 绘制提醒图标，12×11：三角形内一个感叹号。
 pub fn warning(frame: &mut Frame<'_>, center: (f32, f32), color: Color, clip: Rect) {
     let (icon, extent) = (Icon::Warning, 2.0 * RING);
