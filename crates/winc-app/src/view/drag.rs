@@ -8,6 +8,7 @@ use super::*;
 /// 底色与文件树中放置目标的颜色相同；拖到文件树上时由文件树标出目标目录。
 pub(super) fn draw_file_drop(app: &App, frame: &mut Frame<'_>) {
     let area = match app.file_hover().or(app.tabs.page_into.as_ref()) {
+        Some(DropZone::Dune) => app.dune.rect,
         Some(DropZone::Terminal(group)) => app.terminal_dock_card(app.terminal.group_dock(*group)),
         Some(DropZone::Open(Some(drop))) => {
             let Some(area) = app.drop_area(drop.pane, drop.edge) else {

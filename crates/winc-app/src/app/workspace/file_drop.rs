@@ -26,6 +26,8 @@ pub enum DropZone {
     Terminal(usize),
     /// 插件页面上接收文件的输入框或容器：文件交给页面所属的插件。
     Page(winc_editor::DocumentId, std::sync::Arc<str>),
+    /// 右侧原生 Dune Chat 面板：将文件/图片路径附加到对话输入框。
+    Dune,
     /// 其他位置：文件在编辑区打开，目录切换为工作区。落在编辑区里时记着落点所在的窗格，
     /// 以及贴近的那条边（文件在那一侧拆出的新窗格里打开）。
     Open(Option<PaneDrop>),
@@ -46,6 +48,9 @@ impl App {
     /// 文件树显示搜索面板或侧栏收起时，落在侧栏位置上也算打开。
     /// 落在编辑区中的终端上时与其他标签相同，打开文件或拆分窗格。
     pub(in crate::app) fn drop_zone(&self, x: f32, y: f32) -> DropZone {
+        if self.dune.open && self.dune.rect.contains(x, y) {
+            return DropZone::Dune;
+        }
         if let Some((doc, id)) = self.page_drop_at(x, y) {
             return DropZone::Page(doc, id);
         }
@@ -108,6 +113,7 @@ impl App {
         match self.dragged_in_zone(&paths, copy, x, y) {
             Some(DropZone::Tree(dir)) => self.drop_entries(paths, dir, copy),
             Some(DropZone::Page(doc, id)) => self.send_page_drop(doc, &id, paths),
+            Some(DropZone::Dune) => self.dune_attach_paths(paths),
             Some(DropZone::Terminal(group)) => {
                 // 光标的移动事件都发给了发起拖动的窗口，本窗口记着的位置是旧的。
                 self.pointer.mouse = (x, y);
@@ -123,7 +129,7 @@ impl App {
     fn dragged_in_zone(&self, paths: &[PathBuf], copy: bool, x: f32, y: f32) -> Option<DropZone> {
         match self.drop_zone(x, y) {
             DropZone::Tree(dir) => super::tree_drag::drop_dir(paths, dir, copy).map(DropZone::Tree),
-            zone @ (DropZone::Terminal(_) | DropZone::Page(..)) => Some(zone),
+            zone @ (DropZone::Terminal(_) | DropZone::Page(..) | DropZone::Dune) => Some(zone),
             DropZone::Open(_) => None,
         }
     }
@@ -205,6 +211,11 @@ impl App {
             DropZone::Tree(dir) => Some(dir),
             DropZone::Page(doc, id) => {
                 self.queue_page_drop(doc, id, path);
+                return;
+            }
+            DropZone::Dune => {
+                self.dune_attach_paths(vec![path.to_path_buf()]);
+                self.request_redraw();
                 return;
             }
             DropZone::Terminal(group) => {

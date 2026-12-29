@@ -222,7 +222,10 @@ impl App {
         }
 
         let (x, y) = self.pointer.mouse;
-        if let Some((doc, id)) = self.page_drop_at(x, y) {
+        if self.dune.open && self.dune.rect.contains(x, y) {
+            // 拖进 Dune Chat 面板：作为路径/图片引用附到输入框，不移动文件。
+            self.dune_attach_paths(drag.paths);
+        } else if let Some((doc, id)) = self.page_drop_at(x, y) {
             // 拖到插件页面的输入框或容器上：把文件交给插件，不移动文件。
             self.send_page_drop(doc, &id, drag.paths);
         } else if let Some(group) = self.terminal_drop_group(x, y) {
