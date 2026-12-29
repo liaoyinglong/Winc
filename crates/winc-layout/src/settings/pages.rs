@@ -286,6 +286,7 @@ impl SettingsPage {
                         S::LineNumbers,
                         S::EditorRulers,
                         S::Minimap,
+                        S::ScrollbarWidth,
                         S::StickyScroll,
                         S::UnsavedChanges,
                         S::RenderWhitespace,
@@ -324,6 +325,7 @@ impl SettingsPage {
                     t!("settings-group-vim"),
                     vec![
                         S::VimMode,
+                        S::VimHelix,
                         S::VimClipboard,
                         S::VimFindBar,
                         S::VimRelativeNumber,
@@ -360,12 +362,14 @@ impl SettingsPage {
                     vec![
                         S::TreeSortOrder,
                         S::TreeDetails,
+                        S::TreeGitStatus,
                         S::TreeStickyScroll,
                         S::TreeIndentGuides,
                         S::ExpandLongNames,
                         S::CompactFolders,
                         S::AutoReveal,
                         S::ConfirmDragAndDrop,
+                        S::ConfirmDelete,
                     ],
                 ),
                 group(
@@ -376,6 +380,14 @@ impl SettingsPage {
                         S::FilesExclude,
                         S::DropFolder,
                     ],
+                ),
+                group(
+                    t!("settings-group-encoding"),
+                    vec![S::FilesEncoding, S::FilesFallbackEncodings],
+                ),
+                group(
+                    t!("settings-group-open-editors"),
+                    vec![S::OpenEditors, S::OpenEditorsPosition],
                 ),
                 group(
                     t!("settings-group-outline"),
@@ -738,6 +750,7 @@ impl Setting {
             }
             S::AlignColumns => SettingsPage::Editor,
             S::Minimap
+            | S::ScrollbarWidth
             | S::StickyScroll
             | S::RenderWhitespace
             | S::RenderLineEndings
@@ -763,22 +776,28 @@ impl Setting {
             S::DefaultLanguage | S::DetectLanguageOnPaste | S::VimMode | S::VimClipboard => {
                 SettingsPage::Editor
             }
-            S::VimFindBar | S::VimRelativeNumber => SettingsPage::Editor,
+            S::VimHelix | S::VimFindBar | S::VimRelativeNumber => SettingsPage::Editor,
             S::VimYankHighlight | S::VimKey(_) => SettingsPage::Editor,
             S::PreviewOnClick
             | S::DropFolder
             | S::TreeSortOrder
             | S::TreeDetails
+            | S::TreeGitStatus
             | S::TreeStickyScroll
             | S::TreeIndentGuides
             | S::ExpandLongNames
             | S::FilesExclude
+            | S::FilesEncoding
+            | S::FilesFallbackEncodings
             | S::CompactFolders
             | S::ConfirmDragAndDrop
+            | S::ConfirmDelete
             | S::CopyPathSeparator
             | S::CopyRelativePathSeparator
             | S::Outline
             | S::OutlinePosition
+            | S::OpenEditors
+            | S::OpenEditorsPosition
             | S::FindInFiles => SettingsPage::Files,
             S::AutoReveal => SettingsPage::Files,
             S::MarkdownFont

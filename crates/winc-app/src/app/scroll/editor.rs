@@ -73,14 +73,14 @@ impl TopRow {
 }
 
 impl App {
-    /// 返回 `scroll_line` 的最大值（显示行）：内容能完整显示时不滚动；否则滚动到底时，
-    /// 最后一行下方留出四成屏高的空白（[`OVERSCROLL`](winc_layout::OVERSCROLL)）。
+    /// 返回 `scroll_line` 的最大值（显示行）。普通文档使用 [`winc_layout::editor_max_scroll`]，
+    /// 差异标签还需容纳展开折叠段后的阅读位置。
     pub(in crate::app) fn max_scroll_line(&self) -> f64 {
-        winc_layout::editor_max_scroll(
-            self.row_count(),
-            self.scroll_track().h,
-            self.fonts.line_height,
-        )
+        let height = self.scroll_track().h;
+        if let Some(view) = self.editor.active().and_then(|d| d.diff.as_deref()) {
+            return crate::app::diff::diff_max_scroll(view, height, self.fonts.line_height);
+        }
+        winc_layout::editor_max_scroll(self.row_count(), height, self.fonts.line_height)
     }
 
     /// 返回当前文档纵向滚动位置的上限（显示行）。
@@ -254,7 +254,7 @@ impl App {
     pub(in crate::app) fn ensure_caret_visible(&mut self) {
         let before = self.editor.active().map(|d| d.scroll_line);
         let typewriter = self.markdown_typewriter() && self.scroll.keyed;
-        self.reveal_position(self.vim_linewise_caret());
+        self.reveal_position(self.vim_scroll_caret());
         if let Some(before) = before {
             let min = if typewriter {
                 TYPEWRITER_MIN
@@ -268,7 +268,7 @@ impl App {
     /// 把光标所在行滚到编辑区的中间，光标位置不变；光标在折叠的块内时先展开。
     pub(in crate::app) fn recenter_caret(&mut self) {
         let before = self.editor.active().map(|doc| doc.scroll_line);
-        let Some(row) = self.reveal_position(self.vim_linewise_caret()) else {
+        let Some(row) = self.reveal_position(self.vim_scroll_caret()) else {
             return;
         };
         let visible = self.visible_lines() as f64;
@@ -308,6 +308,7 @@ impl App {
         let cell = self.metrics.cell;
         let tab_width = self.editor.active_tab_width();
         let max_scroll = self.max_scroll_line();
+        let bar = self.layout.scrollbar_hit();
 
         let doc = self.editor.active_mut()?;
 
@@ -335,7 +336,7 @@ impl App {
             .metrics
             .text_x(0.0)
             .x(doc.col_to_x(line, col, tab_width));
-        let room = (width - pad - SCROLLBAR_HIT).max(0.0);
+        let room = (width - pad - bar).max(0.0);
         let margin = (cell * 4.0).min(room / 2.0);
         let right = room - margin;
 
@@ -365,7 +366,15 @@ impl App {
         if need_left < doc.scroll_x + margin {
             doc.scroll_x = (need_left - margin).max(0.0);
         } else if need_right > doc.scroll_x + right {
-            doc.scroll_x = (need_right - right).max(0.0);
+            // 目标在视口之外时右侧留出三分之一，使其后的内容可见。
+            let jumped = need_right > doc.scroll_x + room + margin;
+            let right = if jumped {
+                right.min(room * 2.0 / 3.0)
+            } else {
+                right
+            };
+            // 起止两端放不进剩下的宽度时，以左端为准。
+            doc.scroll_x = (need_right - right).min(need_left - margin).max(0.0);
         }
         self.clamp_scroll_x();
         Some(row)

@@ -122,6 +122,8 @@ pub enum Setting {
     SmoothCaret,
     /// Vim 模式。
     VimMode,
+    /// Vim 模式改用 Helix 键位。
+    VimHelix,
     /// Vim 模式下无名寄存器与系统剪贴板的同步方式。
     VimClipboard,
     /// Vim 模式下 `/`、`?` 使用查找条。
@@ -157,12 +159,18 @@ pub enum Setting {
     WholeLines,
     /// 编辑区右侧的缩略图。
     Minimap,
+    /// 编辑区竖直滚动条的宽度（`editor.scrollbarWidth`）。
+    ScrollbarWidth,
     /// 在行号栏标出未保存的修改（`editor.markUnsavedChanges`）。
     UnsavedChanges,
     /// 大纲：当前文件的符号列表。
     Outline,
     /// 大纲的位置：侧栏文件视图的底部，或编辑区右侧（`editor.outlinePosition`）。
     OutlinePosition,
+    /// 已打开的编辑器：当前打开的所有标签页列表（`editor.openEditors`）。
+    OpenEditors,
+    /// 「已打开」的位置：侧栏文件视图底部，或辅助栏标签（`editor.openEditorsPosition`）。
+    OpenEditorsPosition,
     /// 显示行号。
     LineNumbers,
     /// 差异单栏显示。
@@ -227,6 +235,8 @@ pub enum Setting {
     CopyRelativePathSeparator,
     /// 鼠标停在文件树的文件上时显示大小和修改时间（`tree.showDetails`）。
     TreeDetails,
+    /// 文件树在仓库根目录旁显示 Git 状态（`tree.showGitStatus`）。
+    TreeGitStatus,
     /// 滚动文件树时将上级目录固定在顶部（`tree.stickyScroll`）。
     TreeStickyScroll,
     /// 显示文件树的缩进参考线（`tree.showIndentGuides`）。
@@ -235,10 +245,16 @@ pub enum Setting {
     ExpandLongNames,
     /// 文件树、快速打开和全局搜索排除的条目（`files.exclude`）。
     FilesExclude,
+    /// 新建文件的默认编码与非 UTF-8 文件的首选解码编码（`files.encoding`）。
+    FilesEncoding,
+    /// 打开非 UTF-8 文件时按顺序尝试无损解码的候选编码列表（`files.fallbackEncodings`）。
+    FilesFallbackEncodings,
     /// 切换、打开文件时在文件树中定位该文件。
     AutoReveal,
     /// 在文件树中拖动移动文件或目录前确认（`tree.confirmDragAndDrop`）。
     ConfirmDragAndDrop,
+    /// 在文件树中移到废纸篓前确认（`tree.confirmDelete`）。
+    ConfirmDelete,
     /// 预览标签：在文件树中单击文件时在预览标签中打开。
     PreviewOnClick,
     /// Markdown 预览联网加载网址的图片。
@@ -834,7 +850,9 @@ impl SettingsLayout {
             avail_w
         };
         let x = body.x + ((body.w - group_w) / 2.0).round();
-        let mut y = body.y - super::drawn_scroll(scroll);
+        // 布局与内容高度使用同一像素偏移，避免小数滚动量改变滚动上限。
+        let drawn = super::drawn_scroll(scroll);
+        let mut y = body.y - drawn;
         let mut groups = Vec::new();
         let mut headings = Vec::new();
         let mut separators = Vec::new();
@@ -883,7 +901,7 @@ impl SettingsLayout {
                 };
             }
             plugin_split = Some(res.split);
-            y = body.y + plugins::PLUGIN_TAB_BAR_H + 14.0 - super::drawn_scroll(scroll);
+            y = body.y + plugins::PLUGIN_TAB_BAR_H + 14.0 - drawn;
         }
 
         let sections = if searching {
@@ -1002,7 +1020,7 @@ impl SettingsLayout {
             rows,
             plugin_split,
             footer,
-            content_h: y + scroll - body.y + SETTINGS_BOTTOM,
+            content_h: y + drawn - body.y + SETTINGS_BOTTOM,
         }
     }
 

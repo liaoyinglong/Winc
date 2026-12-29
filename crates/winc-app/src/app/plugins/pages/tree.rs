@@ -790,6 +790,8 @@ pub(crate) struct PageTree {
     /// A visible panel may opt in to editor line review.
     pub review_lines: bool,
     pub review_marks: Vec<crate::app::plugins::code::review::ReviewLine>,
+    /// 选中文字的右键菜单中附加的菜单项：标识和文字。
+    pub selection_menu: Arc<[(String, String)]>,
     /// 内容的版本号，每棵新的或改过的树各不相同，布局据此判断是否重排。
     pub revision: u64,
     /// 内容中是否有动画节点（含未显示的标签页中的），没有时不必为播放做任何事。
@@ -811,6 +813,7 @@ impl PageTree {
             inline_header: false,
             review_lines: false,
             review_marks: Vec::new(),
+            selection_menu: Arc::default(),
             revision: 0,
             animated: false,
             players: Vec::new(),
@@ -842,6 +845,7 @@ impl PageTree {
         self.inline_header.hash(&mut hasher);
         self.review_lines.hash(&mut hasher);
         self.review_marks.hash(&mut hasher);
+        self.selection_menu.hash(&mut hasher);
         self.roots.hash(&mut hasher);
         hasher.finish()
     }

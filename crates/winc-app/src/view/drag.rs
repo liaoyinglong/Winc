@@ -2,11 +2,12 @@
 
 use super::*;
 
-/// 拖动文件经过窗口时，为松手后接收该文件的终端面板或编辑区（含标签栏）绘制放置目标底色。
+/// 拖动文件经过窗口、拖动标签经过插件页面时，为松手后接收该文件的终端面板、编辑区（含标签栏）或
+/// 页面节点绘制放置目标底色。
 ///
 /// 底色与文件树中放置目标的颜色相同；拖到文件树上时由文件树标出目标目录。
 pub(super) fn draw_file_drop(app: &App, frame: &mut Frame<'_>) {
-    let area = match app.file_hover() {
+    let area = match app.file_hover().or(app.tabs.page_into.as_ref()) {
         Some(DropZone::Terminal(group)) => app.terminal_dock_card(app.terminal.group_dock(*group)),
         Some(DropZone::Open(Some(drop))) => {
             let Some(area) = app.drop_area(drop.pane, drop.edge) else {
@@ -46,9 +47,8 @@ pub(super) fn draw_tree_drag(app: &App, frame: &mut Frame<'_>) {
     } else {
         draw_drag_card(app, frame, name)
     };
-    let p = &*app.palette;
     if drag.kind == EntryKind::Dir {
-        icons::folder(frame, (icon_x, (cy - 6.0).round()), false, p.folder, card);
+        draw_directory_icon(frame, app, (icon_x, cy), &drag.name, false, card);
     } else {
         draw_file_icon(frame, app, (icon_x + 1.5, cy), &drag.name, card);
     }

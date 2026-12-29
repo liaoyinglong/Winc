@@ -131,6 +131,8 @@ pub struct Hits {
     pub(crate) conflict_card: Option<(Rect, Vec<(Rect, ConflictAction)>)>,
     /// 侧栏标题行项目名的可点击区域，绘制时填入。
     pub(crate) project: Rect,
+    /// 侧栏顶部项目按钮的预留右边界，供搜索与提交工具栏布局使用。
+    pub(crate) project_right: f32,
     /// 差异标签中的可点击区域（标题栏按钮、折叠的行），绘制时更新。
     pub(crate) diff: Vec<(Rect, DiffTarget)>,
     pub(crate) review: Vec<(Rect, crate::app::plugins::code::review::ReviewLine)>,
@@ -141,6 +143,8 @@ pub struct Hits {
     pub(crate) plugin_status: Vec<(Rect, usize)>,
     /// 文件树标题行上插件按钮的区域。
     pub(crate) plugin_sidebar: Vec<(Rect, usize)>,
+    /// 状态栏路径绘制时的文档、文件路径和段数摘要，核对点击是否还对应同一段。
+    pub(crate) crumb_key: Option<u64>,
     /// 状态栏路径中各段的可点击区域，以及段序号。
     pub(crate) crumbs: Vec<(Rect, usize)>,
     /// 文件树工具栏各按钮的位置，绘制时填入，点击时使用。
@@ -308,12 +312,14 @@ impl Hits {
             search_open_folder,
             conflict_card,
             project,
+            project_right,
             diff,
             review,
             status,
             status_buttons,
             plugin_status,
             plugin_sidebar,
+            crumb_key,
             crumbs,
             tree_tools,
             tree_more,
@@ -405,12 +411,14 @@ impl Hits {
         *search_open_folder = None;
         *conflict_card = None;
         *project = Rect::default();
+        *project_right = 0.0;
         diff.clear();
         review.clear();
         status.clear();
         status_buttons.clear();
         plugin_status.clear();
         plugin_sidebar.clear();
+        *crumb_key = None;
         crumbs.clear();
         tree_tools.clear();
         *tree_more = None;
